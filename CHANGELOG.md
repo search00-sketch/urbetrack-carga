@@ -1,5 +1,10 @@
 # Cambios
 
+## Conversor 2026-12-03
+- Mensajes **"Punto de importancia: Obelisco. Dirección: Av. Carlos Pellegrini 423. Sin incidencias"** (también "Punto importante", "Puntos de importancia", "Punto - …", y sin "Dirección:": "Punto de importancia: Planetario. Calle Roldan Belisario al 4300"). Se cargan como PUNTO CRONICO, con el nombre del punto (Obelisco, Peatonal Florida…) y la dirección. Antes quedaban todos en "sin dirección detectada" (chat Patrulla 2 TN).
+- "Calle Florida 399" → "Florida 399". "Av. John F. Kennedy al 3300" ya no pierde el "John F.".
+- "Sin incidemcias", "Sin incidencia" y "Sin importancia" (errores de tipeo) cuentan como SIN INCIDENCIAS.
+
 ## Conversor 2026-11-03
 - Renglones que empiezan con guion o viñeta ("-Piedras 412 (no se observan incidencias)", "• Av. Corrientes 1500") se toman como dirección. Antes esos mensajes quedaban en "sin dirección detectada" (chat Patrulla 1 TN).
 - "ETAPA:3" arriba del mensaje no se toma como nombre del punto.

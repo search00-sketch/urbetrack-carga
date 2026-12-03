@@ -278,7 +278,7 @@
   <header class="top">
     <div class="titling">
       <span class="eyebrow">Higiene Urbana · Soporte GCABA</span>
-      <h1>WhatsApp → Urbetrack <small style="font-size:12px;font-weight:400;opacity:.6">versión 2026-11-03</small></h1>
+      <h1>WhatsApp → Urbetrack <small style="font-size:12px;font-weight:400;opacity:.6">versión 2026-12-03</small></h1>
       <p class="sub">Convertí un export de chat de WhatsApp en una planilla de incidencias lista para verificar direcciones y cargar en Urbetrack.</p>
     </div>
     <div class="steps">
@@ -914,7 +914,7 @@
     if(par) s = par[1].trim();
     // "Corrientes 872 teatro opera , sin incidencias" -> "Corrientes 872"; "Teatro Gran Rex corrientes 857" -> "corrientes 857"
     // corta en comas y en puntos que cierran una frase, pero no en abreviaturas ("Av. Santa Fe", "Gral. Paz", "Pte. Perón")
-    const seg = s.split(/,|(?<!\b(?:av|avda|gral|pte|pres|dr|sta|sto|cnel|tte|int|ing|cap|mtro|lic|sgto|alte|cmte|gob))\.\s+/i).map(x=>x.trim()).find(x=>/[A-Za-zÀ-ÿ].*\d/.test(x));
+    const seg = s.split(/,|(?<!\b(?:av|avda|gral|pte|pres|dr|sta|sto|cnel|tte|int|ing|cap|mtro|lic|sgto|alte|cmte|gob|[A-Za-z]))\.\s+/i).map(x=>x.trim()).find(x=>/[A-Za-zÀ-ÿ].*\d/.test(x));
     if(seg && /[A-Za-zÀ-ÿ]/.test(seg.charAt(0))){
       const hasta = seg.match(/^(.*?[A-Za-zÀ-ÿ.]\s*\d{1,5})(?!\d)/);
       if(hasta && !/\sy\s/i.test(hasta[1])){
@@ -933,7 +933,7 @@
       const re = safeRegex(pattern, "gi");
       if(re) s2 = s2.replace(re, good);
     });
-    s2 = s2.replace(/\bAv\.(\S)/g, "Av. $1").replace(/^av\s+/i, "Av. ");
+    s2 = s2.replace(/\bAv\.(\S)/g, "Av. $1").replace(/^av\s+/i, "Av. ").replace(/^calle\s+/i, "");
     s2 = s2.replace(/\s+al\s+(\d{1,5})\b/i, " $1");   // "Av. Las Heras al 2700" → "Av. Las Heras 2700"
     const inter = s2.match(/^(.+?)\s+y\s+(.+?)\s+(\d{1,5})$/i);   // "Lavalle y Pellegrini 500" -> "Pellegrini 500"
     if(inter) s2 = `${inter[2]} ${inter[3]}`;
@@ -1223,7 +1223,14 @@
         const m = ls.match(/(?:,|\bpor\b|\ben\b)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.]*(?:\s+[A-Za-zÀ-ÿ.]+){0,3}\s+\d{1,5})\s*\.?\s*$/i);
         return m && !/\b(dic|tm|lp|saturaci\w*|of)\b/i.test(m[1]) ? m[1] : null;
       };
-      for(const l of caption.split("\n")){
+      // "… Dirección: Calle Florida 399. Sin incidencias" → lo que sigue a "Dirección:" hasta el punto
+      let addrSrc = null;
+      const dirLbl = caption.match(/\bdirecci[oó]n\s*:\s*(.+)/i);
+      if(dirLbl){
+        const d = dirLbl[1].split(/(?<!\b(?:av|avda|gral|pte|pres|dr|sta|sto|cnel|tte|int|ing|cap|mtro|lic|sgto|alte|cmte|gob|[A-Za-z]))\.(?:\s+|$)/i)[0].trim();
+        if(/[A-Za-zÀ-ÿ].*\d/.test(d)){ addr = d; addrSrc = d; }
+      }
+      if(!addr) for(const l of caption.split("\n")){
         const ls = l.trim(); if(!ls) continue;
         if(NO_DIR_RE.test(ls)){ const fin = dirAlFinal(ls); if(fin){ addr = fin; break; } continue; }
         if(ADDR_RE.test(ls)){ addr = ls; break; }
@@ -1238,15 +1245,17 @@
       if(!addr){
         // Todo en un renglón, separado por guiones o "en": "Punto crítico Hospital Rivadavia en Av. Las Heras al 2700 - sin incidencias",
         // "Punto crítico Puente Pacífico … Palermo - Av. Santa Fe 4650 - sin incidencias" → se busca la parte con calle y número.
+        // También separado por ":" o por punto: "Punto de importancia: Obelisco. Av. Carlos Pellegrini 449. Sin incidencia."
         const partes = [];
-        caption.split("\n").forEach(l => l.split(/\s+[-–—|]\s+/).forEach(p => {
+        caption.split("\n").forEach(l => l.split(/\s+[-–—|]\s+|:\s+|\/\s*|(?<!\b(?:av|avda|gral|pte|pres|dr|sta|sto|cnel|tte|int|ing|cap|mtro|lic|sgto|alte|cmte|gob|[A-Za-z]))\.\s+/i).forEach(p => {
           p = p.trim(); if(!p) return;
           const en = p.split(/\s+en\s+/i);
           if(en.length > 1) partes.push(en[en.length - 1]);
           partes.push(p);
         }));
-        addr = partes.map(p => p.replace(/\s+al\s+(\d)/i, " $1").replace(/[.\s]+$/, ""))
-          .find(p => !NO_DIR_RE.test(p) && !/^(punto\s*cr|hoja\s*de\s*ruta)/i.test(p) && /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.\s]{2,40}\s\d{1,5}$/.test(p)) || null;
+        addrSrc = partes.find(p => { const v = p.replace(/\s+al\s+(\d)/i, " $1").replace(/[.\s]+$/, "");
+          return !NO_DIR_RE.test(v) && !/^(punto\s*cr|puntos?\b|hoja\s*de\s*ruta)/i.test(v) && /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.\s]{2,40}\s\d{1,5}$/.test(v); }) || null;
+        addr = addrSrc ? addrSrc.replace(/\s+al\s+(\d)/i, " $1").replace(/[.\s]+$/, "") : null;
       }
       if(!addr){
         skipped.push({date: msg.date, time: msg.time, file: filename, caption});
@@ -1292,12 +1301,12 @@
       // Patrullas: PUNTO CRONICO / HOJA DE RUTA. Si dice "sin incidencias" -> tipo RELEVAMIENTO, detalle SIN INCIDENCIAS.
       let punto = "", comentario, usarComentario;
       const rawAddr = addr;
-      const headRe = /^(punto\s*cr[oóií](?:nico|tico)|hoja\s*de\s*ruta|relevamiento)\b/i;
+      const headRe = /^(punto\s*cr[oóií](?:nico|tico)|puntos?\s+(?:de\s+importancia|importantes?)|punto(?=\s*[-–:.])|hoja\s*de\s*ruta|relevamiento)(?![A-Za-zÀ-ÿ])/i;
       const hdr = caption.split("\n").map(x=>x.trim()).find(x=>headRe.test(x));
       const hdrKind = hdr ? hdr.match(headRe)[1].toLowerCase().replace(/\s+/g," ") : "";
       if(/^punto/.test(hdrKind) || /^hoja/.test(hdrKind)){
         grupo = /^punto/.test(hdrKind) ? "PUNTO CRONICO" : "HOJA DE RUTA";
-        if(/sin\s+incid/i.test(caption)){ tipoServicio = "RELEVAMIENTO"; detalleServicio = "SIN INCIDENCIAS"; }
+        if(/\bsin\s+(?:inc[a-zí]*|importancia|novedad\w*)\b/i.test(caption)){ tipoServicio = "RELEVAMIENTO"; detalleServicio = "SIN INCIDENCIAS"; }
         else { tipoServicio = ""; detalleServicio = ""; }
       }
       if(hdr && (chatKind === "PATRULLA" || /^punto/.test(hdrKind) || /^hoja/.test(hdrKind))){
@@ -1313,7 +1322,12 @@
         });
         if(/^punto/.test(hdrKind) && !punto){
           // el nombre del punto: lo que sigue a "Punto crítico" hasta el primer guion o " en " ("Hospital Rivadavia", "Sanatorio CEMIC")
-          punto = hdr.replace(headRe,"").replace(/^[\s:.-]+/,"").split(/\s+[-–—|]\s+/)[0].split(/\s+en\s+/i)[0].trim();
+          let resto = hdr.replace(headRe,"").replace(/^[\s:.\-–]+/,"");
+          const cDir = resto.search(/\bdirecci[oó]n\s*:/i), cAddr = addrSrc ? resto.indexOf(addrSrc) : -1;
+          if(cDir >= 0) resto = resto.slice(0, cDir);                       // "Obelisco. Dirección: …" → "Obelisco"
+          else if(cAddr >= 0) resto = resto.slice(0, cAddr).replace(/\s+en\s*$/i, "");
+          else resto = resto.split(/\s+[-–—|]\s+/)[0].split(/\s+en\s+/i)[0];
+          punto = resto.replace(/[\s.:,;\/\-–]+$/, "").trim();
           if(/\d/.test(punto) && punto.length > 3 && canonicalizeAddress(punto, profile) === addr) punto = "";
         }
         comentario = extra.join(" | ");
