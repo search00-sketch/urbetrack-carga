@@ -1,0 +1,268 @@
+// ---------- Automatización del formulario SISEP "Venta no autorizada" (nuevo/37, versión por secciones). ----------
+// Solo DOM. Nunca pulsa "Enviar" salvo que el panel lo pida (vnaEnviar).
+// Estructura real (capturada con el explorador): cada campo es <div class="field"> con <label> y un <ng-select>,
+// un <input> o casillas <label class="check-single">. Los campos dependientes aparecen/desaparecen del DOM.
+
+const VNA_TIMEOUT = 5000;
+const vnaSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function vnaEsperar(fn, ms = VNA_TIMEOUT) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = fn();
+    if (v) return v;
+    await vnaSleep(150);
+  }
+  return null;
+}
+
+const vnaNormalizar = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+// Las etiquetas traen "*" (obligatorio) y a veces el nombre del icono delante ("image Galería").
+const vnaLimpiarTexto = (s) => s.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+const vnaEsEtiqueta = (l, texto) => {
+  const t = vnaNormalizar(vnaLimpiarTexto(l.textContent));
+  const x = vnaNormalizar(texto);
+  return t === x || t.endsWith(' ' + x);
+};
+
+const vnaForm = () => document.querySelector('form');
+const vnaEtiquetas = () => (vnaForm() ? Array.from(vnaForm().querySelectorAll('label')) : []);
+
+// Contenedor <div class="field"> de un campo, por el texto de su etiqueta (exacto).
+function vnaCampoOpt(texto) {
+  const l = vnaEtiquetas().find((x) => !x.classList.contains('check-single') && vnaEsEtiqueta(x, texto));
+  return l ? (l.closest('.field') || l.parentElement) : null;
+}
+function vnaCampo(texto) {
+  const c = vnaCampoOpt(texto);
+  if (!c) throw new Error(`No encuentro el campo "${texto}"`);
+  return c;
+}
+
+function vnaSetValue(el, valor) {
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, valor);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+// El ng-select reacciona a mousedown/mouseup/click, no solo a click().
+function vnaPulsar(el) {
+  ['mousedown', 'mouseup', 'click'].forEach((t) =>
+    el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true })));
+}
+
+const vnaOpciones = () => Array.from(document.querySelectorAll('[role="option"]')).filter((o) => o.offsetParent !== null);
+const vnaOpcionVisible = (texto) => vnaOpciones().find((o) => vnaNormalizar(o.textContent) === vnaNormalizar(texto)) || null;
+
+function vnaCerrarLista() {
+  const a = document.activeElement;
+  if (a) a.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+}
+
+const vnaValorSelect = (campo) => {
+  const v = campo.querySelector('.ng-value-label');
+  return v ? v.textContent.trim() : '';
+};
+
+// Elige una opción en el ng-select del campo. Verifica que haya quedado elegida.
+async function vnaElegirEn(campo, valor, nombre) {
+  if (vnaNormalizar(vnaValorSelect(campo)) === vnaNormalizar(valor)) return;
+  const input = campo.querySelector('ng-select input');
+  if (!input) throw new Error(`"${nombre}" no tiene desplegable`);
+  input.focus();
+  vnaPulsar(input);
+  const opcion = await vnaEsperar(() => vnaOpcionVisible(valor));
+  if (!opcion) {
+    const vistas = vnaOpciones().slice(0, 6).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';
+    vnaCerrarLista();
+    throw new Error(`No encuentro la opción "${valor}" en "${nombre}". Opciones: ${vistas}`);
+  }
+  vnaPulsar(opcion);
+  const ok = await vnaEsperar(() => vnaNormalizar(vnaValorSelect(campo)) === vnaNormalizar(valor), 2000);
+  if (!ok) throw new Error(`"${nombre}": no quedó elegido "${valor}"`);
+  await vnaSleep(250);
+}
+
+// Desplegable por etiqueta. esperar=true: el campo puede tardar en aparecer (cascada).
+async function vnaElegir(etiqueta, valor, esperar = false) {
+  const campo = esperar ? await vnaEsperar(() => vnaCampoOpt(etiqueta)) : vnaCampoOpt(etiqueta);
+  if (!campo) throw new Error(`No ${esperar ? 'apareció' : 'encuentro'} el campo "${etiqueta}" (esperaba elegir "${valor}")`);
+  await vnaElegirEn(campo, valor, etiqueta);
+}
+
+// Casilla por el texto de su etiqueta (<label class="check-single">). Devuelve null si no existe.
+function vnaCasilla(texto) {
+  const l = vnaEtiquetas().find((x) => x.classList.contains('check-single') && vnaNormalizar(vnaLimpiarTexto(x.textContent)) === vnaNormalizar(texto));
+  return l ? l.querySelector('input[type="checkbox"]') : null;
+}
+
+async function vnaMarcar(texto) {
+  const c = await vnaEsperar(() => vnaCasilla(texto));
+  if (!c) throw new Error(`No encuentro la casilla "${texto}"`);
+  if (!c.checked) { c.click(); await vnaSleep(300); }
+  if (!c.checked) throw new Error(`La casilla "${texto}" no quedó marcada`);
+}
+
+function vnaAdjuntarFotos(inputFile, archivos) {
+  const dt = new DataTransfer();
+  archivos.forEach((f) => dt.items.add(f));
+  inputFile.files = dt.files;
+  inputFile.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+// ---------- Dirección ----------
+const VNA_PALABRAS_VACIAS = ['de', 'del', 'la', 'las', 'el', 'los', 'y'];
+const vnaPalabras = (s) => vnaNormalizar(s).replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+const VNA_TIPOS_VIA = ['av', 'avda', 'avenida', 'calle', 'pasaje', 'pje', 'bv', 'bvard', 'boulevard', 'diagonal', 'diag'];
+const VNA_ABREVIATURAS = { pte: 'presidente', gral: 'general', grl: 'general', tte: 'teniente', dr: 'doctor', cnel: 'coronel',
+  ing: 'ingeniero', prof: 'profesor', sgto: 'sargento', cap: 'capitan', san: 'san', sta: 'santa' };
+const vnaClaves = (s) => vnaPalabras(s)
+  .map((w) => VNA_ABREVIATURAS[w] || w)
+  .filter((w) => !VNA_TIPOS_VIA.includes(w) && !VNA_PALABRAS_VACIAS.includes(w));
+
+function vnaDistanciaEdicion(a, b) {
+  let previa = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const actual = [i];
+    for (let j = 1; j <= b.length; j++) {
+      actual[j] = Math.min(previa[j] + 1, actual[j - 1] + 1, previa[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previa = actual;
+  }
+  return previa[b.length];
+}
+
+// "Manuel R. Trelles" = "Trelles, Manuel R" = "Manuel Ricardo Trelles": cada palabra de la dirección tiene que
+// estar en la sugerencia (una inicial vale por su palabra). Tolerante: un error de una letra en palabras largas.
+function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
+  const claves = vnaClaves(calle);
+  if (!claves.length) return false;
+  const palabras = vnaClaves(sugerencia);
+  const igual = (t, w) => w === t || (t.length === 1 && w.startsWith(t)) || (w.length === 1 && t.startsWith(w)) ||
+    (tolerante && t.length >= 5 && w.length >= 5 && vnaDistanciaEdicion(t, w) <= 1);
+  return claves.every((t) => palabras.some((w) => igual(t, w)));
+}
+
+// "al 2700" → 2700. Altura que termina en 00: primero la tal cual y, si no aparece, la anterior (2100 → 2099).
+function vnaAlturasCandidatas(textoOriginal) {
+  const m = textoOriginal.match(/^(.*?)\s+(?:al\s+)?(\d+)\s*$/i);
+  if (!m) return { calle: textoOriginal.replace(/\s*\d.*$/, '').trim() || textoOriginal, alturas: [] };
+  const n = Number(m[2]);
+  return { calle: m[1].trim(), alturas: n % 100 === 0 ? [n, n - 1] : [n] };
+}
+
+// El buscador no encuentra "Av.Santa fe" pero sí "Av Santa fe".
+const vnaNormalizarInicioCalle = (texto) => texto.replace(/^(avenida|avda|av)(\.|\s)\s*/i, 'Av ');
+
+function vnaInputDireccion() {
+  return document.querySelector('ng-select.buscador-direcciones input') ||
+    (vnaCampoOpt('Dirección y altura') || document).querySelector('ng-select input');
+}
+
+// Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
+async function vnaElegirDireccion(input, textoOriginal) {
+  const { calle, alturas } = vnaAlturasCandidatas(vnaNormalizarInicioCalle(textoOriginal.trim()));
+  if (!vnaClaves(calle).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
+  let sugerencia = null;
+  let probado = calle;
+  for (const tolerante of [false, true]) {
+    for (const altura of (alturas.length ? alturas : [null])) {
+      probado = altura != null ? `${calle} ${altura}` : calle;
+      input.focus();
+      vnaSetValue(input, probado);
+      const coincide = (o) => vnaCoincideCalle(o.textContent, calle, tolerante) &&
+        (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
+      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null);
+      if (sugerencia) break;
+    }
+    if (sugerencia) break;
+  }
+  if (!sugerencia) {
+    const vistas = vnaOpciones().slice(0, 5).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';
+    throw new Error(`Ninguna sugerencia de dirección coincide con "${probado}". Sugerencias: ${vistas}`);
+  }
+  const elegido = sugerencia.textContent.trim();
+  vnaPulsar(sugerencia);
+  await vnaSleep(400);
+  return elegido;
+}
+
+// ---------- Mapa fila → formulario ----------
+// En el formulario, la patrulla es un subnivel "Patrulla"; "Patrulla 4 AM" se identifica por el Turno.
+const vnaSubnivelForm = (s) => (s === 'Patrulla 4 AM' ? 'Patrulla' : s);
+
+// Carga una fila en el formulario abierto. La dirección va al final: si SISEP no la encuentra, el resto ya está
+// cargado y se devuelve un aviso (no falla): se completa a mano y se sigue.
+// Devuelve { direccion, aviso }.
+async function vnaCargarFila(fila, archivosPorNombre) {
+  if (!vnaForm()) throw new Error('No está abierto el formulario de VNA');
+
+  vnaSetValue(vnaCampo('Fecha').querySelector('input[type="date"]'), vnaFechaISO(fila.fecha));
+  vnaSetValue(vnaCampo('Horario del procedimiento').querySelector('input[type="time"]'), vnaHoraHHMM(fila.fecha));
+  if (fila.turno) await vnaElegir('Turno', fila.turno);
+
+  await vnaElegir('Operativo', fila.operativo);
+  if (fila.operativo === 'Venta ilegal') {
+    const sub = vnaSubnivelForm(fila.subnivel);
+    await vnaElegir('Venta ilegal', sub, true);
+    if (sub === 'Polígono') await vnaElegir('Polígono', fila.zona, true);
+  } else {
+    await vnaElegir(fila.operativo, fila.zona, true); // Evento masivo / Partido de fútbol: el desplegable se llama igual
+  }
+
+  // Policía: NINGUNO viene marcado. ¿Se origina en un reclamo?: NO salvo que la fila diga otra cosa.
+  await vnaElegir('¿Se origina en un reclamo?', 'NO');
+
+  // Relevamiento: casilla según la subclasificación (Sin incidencias oculta infractor y acciones).
+  const casilla = VNA_ENCONTRADO[fila.subclasif];
+  if (!casilla) throw new Error(`Sin casilla de "¿Qué encontré?" para "${fila.subclasif}"`);
+  await vnaMarcar(casilla);
+
+  if (fila.fotos.length) {
+    const etiqueta = vnaEtiquetas().find((l) => vnaEsEtiqueta(l, 'Galería'));
+    const input = etiqueta && etiqueta.querySelector('input[type="file"]');
+    if (!input) throw new Error('No encuentro el botón Galería de fotos');
+    const archivos = fila.fotos.map((n) => archivosPorNombre.get(n.toLowerCase()));
+    vnaAdjuntarFotos(input, archivos);
+    await vnaSleep(600 + 150 * archivos.length);
+  }
+
+  try {
+    const input = vnaInputDireccion();
+    if (!input) throw new Error('No encuentro el buscador de direcciones');
+    const direccion = await vnaElegirDireccion(input, fila.direccion);
+    return { direccion, aviso: '' };
+  } catch (e) {
+    vnaCerrarLista();
+    return { direccion: `(sin cargar) ${fila.direccion}`, aviso: `Dirección sin cargar: ${e.message}. Elegila a mano en "Dirección y altura".` };
+  }
+}
+
+// Solo guarda borrador si la casilla está marcada. Nunca pulsa "Enviar".
+async function vnaGuardarBorrador() {
+  const buscar = () => Array.from(document.querySelectorAll('button'))
+    .find((b) => b.offsetParent !== null && b.textContent.includes('Guardar borrador'));
+  const boton = await vnaEsperar(() => {
+    const b = buscar();
+    return b && !b.disabled ? b : null;
+  });
+  if (!boton) {
+    throw new Error(buscar() ? 'El botón "Guardar borrador" está deshabilitado' : 'No encuentro el botón "Guardar borrador"');
+  }
+  boton.click();
+}
+
+// Envía el reporte (carga real). Solo se llama si el usuario tildó "Enviar" en el panel.
+async function vnaEnviar() {
+  const buscar = () => Array.from(document.querySelectorAll('button'))
+    .filter((b) => b.offsetParent !== null && vnaEsEtiqueta(b, 'Enviar')).pop() || null;
+  const boton = await vnaEsperar(() => {
+    const b = buscar();
+    return b && !b.disabled ? b : null;
+  });
+  if (!boton) {
+    throw new Error(buscar() ? 'El botón "Enviar" está deshabilitado' : 'No encuentro el botón "Enviar"');
+  }
+  boton.click();
+}
