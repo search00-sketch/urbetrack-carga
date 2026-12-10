@@ -1078,9 +1078,16 @@ const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
 const VNA_VERSION = '2.0.0';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
-// La URL se pega una vez desde el panel ("Registro de errores") y queda en este navegador. Vacía = no registra.
+// Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
-const vnaUrlRegistro = () => { try { return localStorage.getItem(VNA_LS_REGISTRO) || ''; } catch (e) { return ''; } };
+// Planilla "Errores VNA v4". Cada navegador puede cambiarla desde el panel; escribir "off" desactiva el registro.
+const VNA_URL_REGISTRO = 'https://script.google.com/macros/s/AKfycbwGoar6jW-8vtjhXB5sTK5GzCfuozXmGVN_d74KCPrWRsfKMAskmwxW-bNZIU3gqXht/exec';
+const vnaUrlRegistro = () => {
+  let v = null;
+  try { v = localStorage.getItem(VNA_LS_REGISTRO); } catch (e) { /* sin almacenamiento */ }
+  if (v === null || v === '') return VNA_URL_REGISTRO;
+  return /^https:/i.test(v) ? v : '';
+};
 
 // Envía el error al registro. No bloquea la carga: si falla la red, el error igual queda en el panel.
 function vnaRegistrarError(fila, mensaje) {
@@ -1536,10 +1543,10 @@ function vnaCrearPanel() {
   });
   vnaEl('vna-registro').addEventListener('click', () => {
     const actual = vnaUrlRegistro();
-    const v = prompt('URL de la aplicación web de Apps Script (planilla de errores).\nDejala vacía para no registrar.', actual);
+    const v = prompt('URL de la aplicación web de Apps Script (planilla de errores).\nVacía = la planilla compartida. "off" = no registrar.', actual);
     if (v === null) return;
-    try { localStorage.setItem(VNA_LS_REGISTRO, v.trim()); } catch (e) { /* sin almacenamiento */ }
-    if (v.trim()) {
+    try { localStorage.setItem(VNA_LS_REGISTRO, v.trim() === VNA_URL_REGISTRO ? '' : v.trim()); } catch (e) { /* sin almacenamiento */ }
+    if (vnaUrlRegistro()) {
       vnaRegistrarError({ id: 0, operativo: 'PRUEBA', direccion: 'Prueba de conexión' }, 'Prueba de conexión: si ves esta fila en la planilla, el registro funciona.');
       vnaMostrar('Registro configurado. Se envió una fila de prueba a la planilla.');
     } else vnaMostrar('Registro de errores desactivado.');
