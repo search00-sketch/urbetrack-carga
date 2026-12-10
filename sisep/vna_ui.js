@@ -240,7 +240,7 @@ async function vnaUnaFila(fila) {
   }
 
   vnaMostrar(`${nombre}: cargando…`);
-  const { direccion, aviso } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
+  const { direccion, aviso, resumen } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
   if (aviso) vnaRegistrarError(fila, aviso);
 
   const enviar = vnaEl('vna-enviar').checked;
@@ -248,7 +248,7 @@ async function vnaUnaFila(fila) {
   const revisar = vnaEl('vna-revisar').checked || !enviar || !!aviso;
   if (revisar) {
     const paso = enviar ? 'enviar' : 'guardar la fila a mano';
-    const v = await vnaPausa(`${nombre}: completada. Dirección: ${direccion}\n` + (aviso ? `⚠ ${aviso}\n` : '') +
+    const v = await vnaPausa(`${nombre}: completada. Dirección: ${direccion}\n` + (resumen ? resumen + '\n' : '') + (aviso ? `⚠ ${aviso}\n` : '') +
       `Revisá y tocá CONTINUAR para ${paso}.`);
     if (v === 'frenar') return 'frenada';
     if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
