@@ -194,6 +194,23 @@ async function vnaElegirDireccion(input, textoOriginal) {
 // En el formulario, la patrulla es un subnivel "Patrulla"; "Patrulla 4 AM" se identifica por el Turno.
 const vnaSubnivelForm = (s) => (s === 'Patrulla 4 AM' ? 'Patrulla' : s);
 
+// Marca la casilla (reintenta hasta 3 veces). Con SIN INCIDENCIAS, el formulario debe ocultar "¿Se identifica al infractor?".
+async function vnaAsegurarCasilla(texto) {
+  const infractorVisible = () => !!vnaCampoOpt('¿Se identifica al infractor?');
+  let c = null;
+  for (let i = 0; i < 3; i++) {
+    c = vnaCasilla(texto);
+    if (!c) break;
+    if (!c.checked) c.click();
+    await vnaSleep(700);
+    c = vnaCasilla(texto);
+    if (c && c.checked && (texto !== 'SIN INCIDENCIAS' || !infractorVisible())) break;
+  }
+  const marcada = !!(c && c.checked);
+  const visible = infractorVisible();
+  return { ok: marcada && (texto !== 'SIN INCIDENCIAS' || !visible), marcada, infractorVisible: visible };
+}
+
 // Carga una fila en el formulario abierto. La dirección va al final: si SISEP no la encuentra, el resto ya está
 // cargado y se devuelve un aviso (no falla): se completa a mano y se sigue.
 // Devuelve { direccion, aviso, resumen }.
@@ -242,17 +259,21 @@ async function vnaCargarFila(fila, archivosPorNombre) {
     aviso = `Dirección sin cargar: ${e.message}. Elegila a mano en "Dirección y altura".`;
   }
 
-  // Control final: el formulario puede desmarcar la casilla al subir fotos o elegir la dirección.
-  // Sin "SIN INCIDENCIAS" quedan visibles infractor y acciones, que esta carga no completa.
-  let marcada = vnaCasilla(casilla);
-  if (marcada && !marcada.checked) { marcada.click(); await vnaSleep(400); marcada = vnaCasilla(casilla); }
-  const casillaOk = !!(marcada && marcada.checked);
-  if (!casillaOk) aviso += `${aviso ? ' ' : ''}La casilla "${casilla}" no quedó marcada: marcala a mano.`;
+  // Control final: marca la casilla y confirma que el formulario ocultó infractor y acciones (señal de que la tomó).
+  // Sin eso quedan visibles campos obligatorios que esta carga no completa. Reintenta: el formulario puede
+  // desmarcarla al subir fotos o al elegir la dirección.
+  const estado = await vnaAsegurarCasilla(casilla);
+  if (!estado.ok) {
+    aviso += (aviso ? ' ' : '') + (estado.marcada
+      ? `La casilla "${casilla}" quedó marcada pero el formulario sigue mostrando infractor y acciones: revisá a mano.`
+      : `La casilla "${casilla}" no quedó marcada: marcala a mano.`);
+  }
 
   const resumen = [
     `Turno: ${vnaValorSelect(vnaCampoOpt('Turno') || document) || '—'}`,
     `Operativo: ${vnaValorSelect(vnaCampoOpt('Operativo') || document) || '—'}` + (fila.zona ? ` / ${fila.zona}` : ''),
-    `Qué encontré: ${casilla} ${casillaOk ? '✓' : '✗ (sin marcar)'}`,
+    `Qué encontré: ${casilla} ${estado.marcada ? '✓ marcada' : '✗ sin marcar'}`,
+    `Infractor y acciones: ${estado.infractorVisible ? '✗ visibles (pide datos)' : '✓ ocultos'}`,
     `Fotos: ${fila.fotos.length} enviadas`,
   ].join('\n');
   return { direccion, aviso, resumen };
