@@ -201,7 +201,15 @@ async function vnaAsegurarCasilla(texto) {
   for (let i = 0; i < 3; i++) {
     c = vnaCasilla(texto);
     if (!c) break;
-    if (!c.checked) c.click();
+    if (!c.checked) {
+      c.click();
+    } else if (texto === 'SIN INCIDENCIAS' && infractorVisible()) {
+      // Se ve tildada pero el formulario no la registró (siguen visibles infractor y acciones): destildar y volver a tildar.
+      c.click();
+      await vnaSleep(500);
+      c = vnaCasilla(texto);
+      if (c && !c.checked) c.click();
+    }
     await vnaSleep(700);
     c = vnaCasilla(texto);
     if (c && c.checked && (texto !== 'SIN INCIDENCIAS' || !infractorVisible())) break;

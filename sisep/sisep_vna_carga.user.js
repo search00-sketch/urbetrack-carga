@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA v4 - carga desde Excel de la página (borrador)
 // @namespace    local.vna
-// @version      2.0.2
+// @version      2.0.3
 // @description  Carga en el formulario VENTA NO AUTORIZADA las filas del Excel exportado por el conversor WhatsApp → SISEP, con las fotos de la carpeta. El panel empieza oculto. Envía solo si se marca ENVIAR (carga real), con confirmación antes de empezar. Si no, revisa cada fila y la guardás a mano.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1000,7 +1000,15 @@ async function vnaAsegurarCasilla(texto) {
   for (let i = 0; i < 3; i++) {
     c = vnaCasilla(texto);
     if (!c) break;
-    if (!c.checked) c.click();
+    if (!c.checked) {
+      c.click();
+    } else if (texto === 'SIN INCIDENCIAS' && infractorVisible()) {
+      // Se ve tildada pero el formulario no la registró (siguen visibles infractor y acciones): destildar y volver a tildar.
+      c.click();
+      await vnaSleep(500);
+      c = vnaCasilla(texto);
+      if (c && !c.checked) c.click();
+    }
     await vnaSleep(700);
     c = vnaCasilla(texto);
     if (c && c.checked && (texto !== 'SIN INCIDENCIAS' || !infractorVisible())) break;
@@ -1114,7 +1122,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.2';
+const VNA_VERSION = '2.0.3';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
