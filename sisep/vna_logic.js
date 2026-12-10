@@ -362,11 +362,43 @@ function vnaClasificar(texto, conFotos) {
   return datos;
 }
 
+// Ráfagas: las fotos de Android ("IMG-20260825-WA0041.jpg") con numeración consecutiva se mandaron juntas y
+// el texto (la dirección) puede estar en cualquiera de ellas: la primera, la del medio o la última.
+// Devuelve Map mensaje -> texto de su ráfaga (solo si la ráfaga tiene un único texto distinto).
+function vnaTextosDeRafaga(mensajes) {
+  const porRem = new Map();
+  for (const msg of mensajes) {
+    const [archivo, pie] = vnaSepararAdjunto(msg.texto);
+    const m = archivo && archivo.match(/-WA(\d+)\.[A-Za-z0-9]+$/i);
+    if (!m) continue;
+    if (!porRem.has(msg.remitente)) porRem.set(msg.remitente, []);
+    porRem.get(msg.remitente).push({ msg, n: Number(m[1]), pie: pie.replace(VNA_RE_EDITADO, '').trim() });
+  }
+  const mapa = new Map();
+  const cerrar = (grupo) => {
+    const textos = [...new Set(grupo.map((x) => vnaNormalizarTexto(x.pie)).filter(Boolean))];
+    if (textos.length !== 1) return; // sin texto (se une al reporte anterior) o con varios (se respeta cada uno)
+    const texto = grupo.find((x) => x.pie).pie;
+    grupo.forEach((x) => mapa.set(x.msg, texto));
+  };
+  for (const lista of porRem.values()) {
+    const orden = [...lista].sort((a, b) => a.n - b.n);
+    let grupo = [];
+    orden.forEach((x, i) => {
+      if (i && x.n - orden[i - 1].n > 1) { cerrar(grupo); grupo = []; }
+      grupo.push(x);
+    });
+    cerrar(grupo);
+  }
+  return mapa;
+}
+
 // Agrupa mensajes en reportes: las fotos del mismo remitente dentro de la ventana van al reporte abierto.
 function vnaAgrupar(mensajes, ventanaMin) {
   const reportes = [];
   const abiertos = new Map(); // remitente -> { rep, dt }
   const ventana = ventanaMin * 60 * 1000;
+  const textoRafaga = vnaTextosDeRafaga(mensajes);
   const nuevo = (dt, remitente, texto) => {
     const rep = { id: reportes.length + 1, dt, remitente, texto, fotos: [], videos: [] };
     reportes.push(rep);
@@ -392,7 +424,7 @@ function vnaAgrupar(mensajes, ventanaMin) {
       continue;
     }
     const ab = abiertos.get(rem);
-    const textoFoto = pie.replace(VNA_RE_EDITADO, '').trim();
+    const textoFoto = pie.replace(VNA_RE_EDITADO, '').trim() || textoRafaga.get(msg) || '';
     // Otra foto del mismo remitente con el mismo texto (o sin texto) dentro de la ventana: es el mismo reporte.
     const mismoReporte = !!ab && dt - ab.dt <= ventana &&
       (!textoFoto || vnaNormalizarTexto(textoFoto) === vnaNormalizarTexto(ab.rep.texto));

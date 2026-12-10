@@ -146,7 +146,9 @@ function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
 
 // "al 2700" → 2700. Altura que termina en 00: primero la tal cual y, si no aparece, la anterior (2100 → 2099).
 function vnaAlturasCandidatas(textoOriginal) {
-  const m = textoOriginal.match(/^(.*?)\s+(?:al\s+)?(\d+)\s*$/i);
+  // Calle + altura, con o sin espacio ("Lujan3778"), con "al" ("al 2700") y con texto de más detrás
+  // ("Luna 309 colectivo abandonado", "Cruz Osvaldo 3601 3689", "Alvarado 3201 al 3257"): vale la primera altura.
+  const m = textoOriginal.match(/^(.*?[^\d\s])\s*(?:al\s+)?(\d+)(?:\s.*)?$/i);
   if (!m) return { calle: textoOriginal.replace(/\s*\d.*$/, '').trim() || textoOriginal, alturas: [] };
   const n = Number(m[2]);
   return { calle: m[1].trim(), alturas: n % 100 === 0 ? [n, n - 1] : [n] };
