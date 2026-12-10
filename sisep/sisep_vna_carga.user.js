@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA v4 - carga desde Excel de la página (borrador)
 // @namespace    local.vna
-// @version      2.0.4
+// @version      2.0.5
 // @description  Carga en el formulario VENTA NO AUTORIZADA las filas del Excel exportado por el conversor WhatsApp → SISEP, con las fotos de la carpeta. El panel empieza oculto. Envía solo si se marca ENVIAR (carga real), con confirmación antes de empezar. Si no, revisa cada fila y la guardás a mano.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -222,6 +222,22 @@ const VNA_RE_COMENTARIO_SIN = /(?:[.,;]\s*|\s+)sin\s+(?:incidencias?|novedades?|
 const VNA_RE_COMENTARIO_FINAL = /(?:[.,;]\s*|\s+)(?:todo\s+(?:bien|ok|normal|tranquilo)|normal|tranquilo|ok|bien)\.?\s*$/i;
 // "Las heras 1800 esquina callao" → "Las heras 1800": SISEP solo lleva la calle y la altura.
 const VNA_RE_CRUCE = /(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
+// Número de reclamo / expediente ("S01285661/26"): no es una dirección.
+const VNA_RE_RECLAMO = /\b[A-Z]{1,3}\d{6,}\s*\/\s*\d{2,4}\b/gi;
+
+// "Av Saenz 774 Estacion Saenz belgrano sur" → "Av Saenz 774": solo calle y altura.
+// Un número seguido de otro número ("Calle 10 3500") o de " de " ("25 de Mayo 500") es parte del nombre de la calle.
+function vnaSoloDireccion(d) {
+  const re = /\s(\d{1,6})(?=$|[\s,.;)])/g;
+  for (let m = re.exec(d); m; m = re.exec(d)) {
+    const fin = m.index + m[0].length;
+    const resto = d.slice(fin);
+    if (/^\s+de\s/i.test(resto) || /^\s+\d/.test(resto)) continue;
+    return { direccion: d.slice(0, fin).trim(), resto: resto.replace(/^[\s,.;:()\-–]+/, '').trim() };
+  }
+  return { direccion: d, resto: '' };
+}
+
 const vnaQuitarComentario = (s) => s.replace(VNA_RE_COMENTARIO_SIN, '').replace(VNA_RE_COMENTARIO_FINAL, '')
   .replace(VNA_RE_CRUCE, '').replace(/[.,;]+$/, '').trim();
 
@@ -304,8 +320,11 @@ function vnaCortarComentarioDireccion(s) {
 
 function vnaClasificar(texto, conFotos) {
   const datos = { tipo: '', clasif: '', direccion: '', observacion: '', acta: '', articulos: '', bultos: '' };
-  const limpio = texto.replace(VNA_RE_EDITADO, '').trim();
+  const limpioConReclamo = texto.replace(VNA_RE_EDITADO, '').trim();
+  const reclamos = limpioConReclamo.match(VNA_RE_RECLAMO) || [];
+  const limpio = limpioConReclamo.replace(VNA_RE_RECLAMO, ' ').replace(/[ \t]+/g, ' ').trim();
   const lineas = limpio.split('\n').map(vnaLimpiarLinea).filter(Boolean);
+  if (reclamos.length) datos.observacion = 'Reclamo ' + [...new Set(reclamos.map((r) => r.replace(/\s+/g, '')))].join(' ');
   if (lineas.length) {
     // El encabezado es la primera línea que empieza con la palabra (sin importar mayúsculas).
     const primera = lineas[0];
@@ -365,8 +384,12 @@ function vnaClasificar(texto, conFotos) {
   const p = datos.direccion.match(VNA_RE_PARENTESIS);
   if (p) {
     datos.direccion = p[1].trim();
-    datos.observacion = [p[2].trim(), p[3].trim()].filter(Boolean).join(' ');
+    datos.observacion = [datos.observacion, p[2].trim(), p[3].trim()].filter(Boolean).join(' ');
   }
+  // Solo calle y altura: lo que sigue ("Estacion Saenz belgrano sur") pasa a la observación.
+  const solo = vnaSoloDireccion(datos.direccion);
+  datos.direccion = solo.direccion;
+  if (solo.resto) datos.observacion = [datos.observacion, solo.resto].filter(Boolean).join(' · ');
   const a = limpio.match(VNA_RE_ACTA) || limpio.match(VNA_RE_ACTA_SUELTA);
   if (a) datos.acta = 'AS' + a[1];
   const ar = limpio.match(VNA_RE_ARTICULOS);
@@ -482,9 +505,10 @@ function vnaTurnoPorHora(dt, subnivel) {
   const dia = dt.getDay(); // 0 domingo … 6 sábado
   // De 00 a 07 todavía es la jornada que empezó el día anterior.
   const inicio = h < 7 ? (dia + 6) % 7 : dia;
-  const finde = (d) => d === 5 || d === 6 || d === 0; // viernes, sábado y domingo
-  if (h >= 19 || h < 7) return finde(inicio) ? 'Turno nocturno SADOFE' : 'Turno noche';
-  if (finde(dia)) return 'Turno diurno SADOFE';
+  // SADOFE: desde el viernes a las 19 hasta el lunes a las 7.
+  // De noche (19 a 07) cuenta la noche que empezó viernes, sábado o domingo; de día, solo sábado y domingo.
+  if (h >= 19 || h < 7) return (inicio === 5 || inicio === 6 || inicio === 0) ? 'Turno nocturno SADOFE' : 'Turno noche';
+  if (dia === 6 || dia === 0) return 'Turno diurno SADOFE';
   return h < 13 ? 'Turno mañana' : 'Turno tarde';
 }
 
@@ -945,9 +969,9 @@ function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
 
 // "al 2700" → 2700. Altura que termina en 00: primero la tal cual y, si no aparece, la anterior (2100 → 2099).
 function vnaAlturasCandidatas(textoOriginal) {
-  // Calle + altura, con o sin espacio ("Lujan3778"), con "al" ("al 2700") y con texto de más detrás
+  // Calle + altura, con o sin espacio ("Lujan3778"), con "al" como palabra ("al 2700") y con texto de más detrás
   // ("Luna 309 colectivo abandonado", "Cruz Osvaldo 3601 3689", "Alvarado 3201 al 3257"): vale la primera altura.
-  const m = textoOriginal.match(/^(.*?[^\d\s])\s*(?:al\s+)?(\d+)(?:\s.*)?$/i);
+  const m = textoOriginal.match(/^(.*?[^\d\s])(?:\s+al\s+|\s*)(\d+)(?:\s.*)?$/i);
   if (!m) return { calle: textoOriginal.replace(/\s*\d.*$/, '').trim() || textoOriginal, alturas: [] };
   const n = Number(m[2]);
   return { calle: m[1].trim(), alturas: n % 100 === 0 ? [n, n - 1] : [n] };
@@ -955,29 +979,67 @@ function vnaAlturasCandidatas(textoOriginal) {
 
 // El buscador no encuentra "Av.Santa fe" pero sí "Av Santa fe".
 const vnaNormalizarInicioCalle = (texto) => texto.replace(/^(avenida|avda|av)(\.|\s)\s*/i, 'Av ');
+// La base de SISEP no lleva tildes ("Hipolito Yrigoyen", "Belisario Roldan"): escribir la tilde puede dar "ninguna".
+const vnaSinTildes = (s) => s.replace(/ñ/g, '\u0001').replace(/Ñ/g, '\u0002').normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/\u0001/g, 'ñ').replace(/\u0002/g, 'Ñ');
+// Muchas calles están sin "Av" ("Bernardo De Irigoyen"): si con "Av" no hay resultados, se prueba sin el tipo de vía.
+const vnaSinTipoVia = (s) => s.replace(/^(avenida|avda|av|calle|pasaje|pje|bv|boulevard|diagonal|diag)\.?\s+/i, '');
+const vnaPegadas = (s) => vnaPalabras(vnaSinTipoVia(s)).join('');
 
 function vnaInputDireccion() {
   return document.querySelector('ng-select.buscador-direcciones input') ||
     (vnaCampoOpt('Dirección y altura') || document).querySelector('ng-select input');
 }
 
+// Espera a que aparezcan sugerencias (hasta 6 s) y deja un instante para que la lista termine de actualizarse.
+async function vnaEsperarSugerencias() {
+  const hay = await vnaEsperar(() => vnaOpciones().length > 0, 6000);
+  if (hay) await vnaSleep(600);
+  return !!hay;
+}
+
 // Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
+// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; y al final tolerando un error de una letra.
 async function vnaElegirDireccion(input, textoOriginal) {
-  const { calle, alturas } = vnaAlturasCandidatas(vnaNormalizarInicioCalle(textoOriginal.trim()));
-  if (!vnaClaves(calle).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
+  const { calle: calleCon, alturas } = vnaAlturasCandidatas(vnaSinTildes(vnaNormalizarInicioCalle(textoOriginal.trim())));
+  if (!vnaClaves(calleCon).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
+  // Variantes de la calle: tal cual; desde la última "Av/Calle" ("Centro comercial Av Rabanal" → "Av Rabanal"); y sin el tipo de vía.
+  const desdeVia = (calleCon.match(/\b(?:av|avda|avenida|calle|pasaje|pje)\b\.?\s+.+$/i) || [''])[0];
+  const variantes = [...new Set([calleCon, desdeVia, vnaSinTipoVia(desdeVia || calleCon)]
+    .map((v) => v.trim()).filter((v) => v && vnaClaves(v).length))];
+  const listaAlturas = alturas.length ? alturas : [null];
+  const coincide = (o, altura, tolerante, variante) => (
+    vnaCoincideCalle(o.textContent, variante, tolerante) ||
+    // "La fuente" = "Lafuente": mismas letras sin espacios
+    (tolerante && vnaPegadas(variante).length >= 6 && vnaPalabras(o.textContent).join('').includes(vnaPegadas(variante)))
+  ) && (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
+
+  let probado = calleCon;
+  let tolerable = null; // primer intento donde solo hubo coincidencia tolerante
   let sugerencia = null;
-  let probado = calle;
-  for (const tolerante of [false, true]) {
-    for (const altura of (alturas.length ? alturas : [null])) {
-      probado = altura != null ? `${calle} ${altura}` : calle;
-      input.focus();
-      vnaSetValue(input, probado);
-      const coincide = (o) => vnaCoincideCalle(o.textContent, calle, tolerante) &&
-        (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
-      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null, 7000);
+  const intentar = async (variante, altura, tolerante) => {
+    probado = altura != null ? `${variante} ${altura}` : variante;
+    input.focus();
+    vnaSetValue(input, probado);
+    await vnaEsperarSugerencias();
+    const o = vnaOpciones().find((x) => coincide(x, altura, false, variante));
+    if (o) return o;
+    if (!tolerable && vnaOpciones().some((x) => coincide(x, altura, true, variante))) tolerable = { variante, altura };
+    return null;
+  };
+  for (const variante of variantes) {
+    for (const altura of listaAlturas) {
+      sugerencia = await intentar(variante, altura, false);
       if (sugerencia) break;
     }
     if (sugerencia) break;
+  }
+  if (!sugerencia && tolerable) {
+    probado = tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante;
+    input.focus();
+    vnaSetValue(input, probado);
+    await vnaEsperarSugerencias();
+    sugerencia = vnaOpciones().find((x) => coincide(x, tolerable.altura, true, tolerable.variante)) || null;
   }
   if (!sugerencia) {
     const vistas = vnaOpciones().slice(0, 5).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';
@@ -1122,7 +1184,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.4';
+const VNA_VERSION = '2.0.5';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
@@ -1302,12 +1364,14 @@ function vnaActualizarBotones() {
 
 // Abre un formulario nuevo: sale a la lista y vuelve (así se limpia lo que quedó cargado).
 async function vnaNuevoFormulario() {
-  location.hash = '#/app/lista';
-  await vnaSleep(800);
-  location.hash = '#/app/nuevo/37';
-  const ok = await vnaEsperar(() => vnaForm() && vnaEtiquetas().length > 3, 10000);
-  if (!ok) throw new Error('No se abrió el formulario nuevo');
-  await vnaSleep(500);
+  for (let intento = 1; intento <= 2; intento++) {
+    location.hash = '#/app/lista';
+    await vnaSleep(intento === 1 ? 800 : 2000);
+    location.hash = '#/app/nuevo/37';
+    const ok = await vnaEsperar(() => vnaForm() && vnaEtiquetas().length > 3, intento === 1 ? 15000 : 25000);
+    if (ok) { await vnaSleep(500); return; }
+  }
+  throw new Error('No se abrió el formulario nuevo');
 }
 
 // Muestra u oculta el panel. Oculto, queda el botón VNA (en rojo si hay algo que revisar).
@@ -1371,7 +1435,8 @@ async function vnaUnaFila(fila) {
     if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
   }
   if (enviar) {
-    await vnaEnviar();
+    // Si ya lo enviaste vos durante la pausa, el formulario ya no está: no hay nada más que enviar.
+    if (vnaForm()) await vnaEnviar();
     vnaRegistrarActa(fila.acta); // registrada antes de cualquier otro paso que pueda fallar
     await vnaSleep(1500);
     // Si SISEP pide una confirmación (botón Confirmar / Aceptar / Sí), se responde a mano antes de seguir.

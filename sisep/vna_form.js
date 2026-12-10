@@ -146,9 +146,9 @@ function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
 
 // "al 2700" → 2700. Altura que termina en 00: primero la tal cual y, si no aparece, la anterior (2100 → 2099).
 function vnaAlturasCandidatas(textoOriginal) {
-  // Calle + altura, con o sin espacio ("Lujan3778"), con "al" ("al 2700") y con texto de más detrás
+  // Calle + altura, con o sin espacio ("Lujan3778"), con "al" como palabra ("al 2700") y con texto de más detrás
   // ("Luna 309 colectivo abandonado", "Cruz Osvaldo 3601 3689", "Alvarado 3201 al 3257"): vale la primera altura.
-  const m = textoOriginal.match(/^(.*?[^\d\s])\s*(?:al\s+)?(\d+)(?:\s.*)?$/i);
+  const m = textoOriginal.match(/^(.*?[^\d\s])(?:\s+al\s+|\s*)(\d+)(?:\s.*)?$/i);
   if (!m) return { calle: textoOriginal.replace(/\s*\d.*$/, '').trim() || textoOriginal, alturas: [] };
   const n = Number(m[2]);
   return { calle: m[1].trim(), alturas: n % 100 === 0 ? [n, n - 1] : [n] };
@@ -156,29 +156,67 @@ function vnaAlturasCandidatas(textoOriginal) {
 
 // El buscador no encuentra "Av.Santa fe" pero sí "Av Santa fe".
 const vnaNormalizarInicioCalle = (texto) => texto.replace(/^(avenida|avda|av)(\.|\s)\s*/i, 'Av ');
+// La base de SISEP no lleva tildes ("Hipolito Yrigoyen", "Belisario Roldan"): escribir la tilde puede dar "ninguna".
+const vnaSinTildes = (s) => s.replace(/ñ/g, '\u0001').replace(/Ñ/g, '\u0002').normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/\u0001/g, 'ñ').replace(/\u0002/g, 'Ñ');
+// Muchas calles están sin "Av" ("Bernardo De Irigoyen"): si con "Av" no hay resultados, se prueba sin el tipo de vía.
+const vnaSinTipoVia = (s) => s.replace(/^(avenida|avda|av|calle|pasaje|pje|bv|boulevard|diagonal|diag)\.?\s+/i, '');
+const vnaPegadas = (s) => vnaPalabras(vnaSinTipoVia(s)).join('');
 
 function vnaInputDireccion() {
   return document.querySelector('ng-select.buscador-direcciones input') ||
     (vnaCampoOpt('Dirección y altura') || document).querySelector('ng-select input');
 }
 
+// Espera a que aparezcan sugerencias (hasta 6 s) y deja un instante para que la lista termine de actualizarse.
+async function vnaEsperarSugerencias() {
+  const hay = await vnaEsperar(() => vnaOpciones().length > 0, 6000);
+  if (hay) await vnaSleep(600);
+  return !!hay;
+}
+
 // Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
+// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; y al final tolerando un error de una letra.
 async function vnaElegirDireccion(input, textoOriginal) {
-  const { calle, alturas } = vnaAlturasCandidatas(vnaNormalizarInicioCalle(textoOriginal.trim()));
-  if (!vnaClaves(calle).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
+  const { calle: calleCon, alturas } = vnaAlturasCandidatas(vnaSinTildes(vnaNormalizarInicioCalle(textoOriginal.trim())));
+  if (!vnaClaves(calleCon).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
+  // Variantes de la calle: tal cual; desde la última "Av/Calle" ("Centro comercial Av Rabanal" → "Av Rabanal"); y sin el tipo de vía.
+  const desdeVia = (calleCon.match(/\b(?:av|avda|avenida|calle|pasaje|pje)\b\.?\s+.+$/i) || [''])[0];
+  const variantes = [...new Set([calleCon, desdeVia, vnaSinTipoVia(desdeVia || calleCon)]
+    .map((v) => v.trim()).filter((v) => v && vnaClaves(v).length))];
+  const listaAlturas = alturas.length ? alturas : [null];
+  const coincide = (o, altura, tolerante, variante) => (
+    vnaCoincideCalle(o.textContent, variante, tolerante) ||
+    // "La fuente" = "Lafuente": mismas letras sin espacios
+    (tolerante && vnaPegadas(variante).length >= 6 && vnaPalabras(o.textContent).join('').includes(vnaPegadas(variante)))
+  ) && (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
+
+  let probado = calleCon;
+  let tolerable = null; // primer intento donde solo hubo coincidencia tolerante
   let sugerencia = null;
-  let probado = calle;
-  for (const tolerante of [false, true]) {
-    for (const altura of (alturas.length ? alturas : [null])) {
-      probado = altura != null ? `${calle} ${altura}` : calle;
-      input.focus();
-      vnaSetValue(input, probado);
-      const coincide = (o) => vnaCoincideCalle(o.textContent, calle, tolerante) &&
-        (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
-      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null, 7000);
+  const intentar = async (variante, altura, tolerante) => {
+    probado = altura != null ? `${variante} ${altura}` : variante;
+    input.focus();
+    vnaSetValue(input, probado);
+    await vnaEsperarSugerencias();
+    const o = vnaOpciones().find((x) => coincide(x, altura, false, variante));
+    if (o) return o;
+    if (!tolerable && vnaOpciones().some((x) => coincide(x, altura, true, variante))) tolerable = { variante, altura };
+    return null;
+  };
+  for (const variante of variantes) {
+    for (const altura of listaAlturas) {
+      sugerencia = await intentar(variante, altura, false);
       if (sugerencia) break;
     }
     if (sugerencia) break;
+  }
+  if (!sugerencia && tolerable) {
+    probado = tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante;
+    input.focus();
+    vnaSetValue(input, probado);
+    await vnaEsperarSugerencias();
+    sugerencia = vnaOpciones().find((x) => coincide(x, tolerable.altura, true, tolerable.variante)) || null;
   }
   if (!sugerencia) {
     const vistas = vnaOpciones().slice(0, 5).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';

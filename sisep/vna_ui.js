@@ -6,7 +6,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.4';
+const VNA_VERSION = '2.0.5';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
@@ -186,12 +186,14 @@ function vnaActualizarBotones() {
 
 // Abre un formulario nuevo: sale a la lista y vuelve (así se limpia lo que quedó cargado).
 async function vnaNuevoFormulario() {
-  location.hash = '#/app/lista';
-  await vnaSleep(800);
-  location.hash = '#/app/nuevo/37';
-  const ok = await vnaEsperar(() => vnaForm() && vnaEtiquetas().length > 3, 10000);
-  if (!ok) throw new Error('No se abrió el formulario nuevo');
-  await vnaSleep(500);
+  for (let intento = 1; intento <= 2; intento++) {
+    location.hash = '#/app/lista';
+    await vnaSleep(intento === 1 ? 800 : 2000);
+    location.hash = '#/app/nuevo/37';
+    const ok = await vnaEsperar(() => vnaForm() && vnaEtiquetas().length > 3, intento === 1 ? 15000 : 25000);
+    if (ok) { await vnaSleep(500); return; }
+  }
+  throw new Error('No se abrió el formulario nuevo');
 }
 
 // Muestra u oculta el panel. Oculto, queda el botón VNA (en rojo si hay algo que revisar).
@@ -255,7 +257,8 @@ async function vnaUnaFila(fila) {
     if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
   }
   if (enviar) {
-    await vnaEnviar();
+    // Si ya lo enviaste vos durante la pausa, el formulario ya no está: no hay nada más que enviar.
+    if (vnaForm()) await vnaEnviar();
     vnaRegistrarActa(fila.acta); // registrada antes de cualquier otro paso que pueda fallar
     await vnaSleep(1500);
     // Si SISEP pide una confirmación (botón Confirmar / Aceptar / Sí), se responde a mano antes de seguir.
