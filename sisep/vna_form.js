@@ -196,7 +196,7 @@ const vnaSubnivelForm = (s) => (s === 'Patrulla 4 AM' ? 'Patrulla' : s);
 
 // Carga una fila en el formulario abierto. La dirección va al final: si SISEP no la encuentra, el resto ya está
 // cargado y se devuelve un aviso (no falla): se completa a mano y se sigue.
-// Devuelve { direccion, aviso }.
+// Devuelve { direccion, aviso, resumen }.
 async function vnaCargarFila(fila, archivosPorNombre) {
   if (!vnaForm()) throw new Error('No está abierto el formulario de VNA');
 
@@ -230,15 +230,32 @@ async function vnaCargarFila(fila, archivosPorNombre) {
     await vnaSleep(600 + 150 * archivos.length);
   }
 
+  let direccion;
+  let aviso = '';
   try {
     const input = vnaInputDireccion();
     if (!input) throw new Error('No encuentro el buscador de direcciones');
-    const direccion = await vnaElegirDireccion(input, fila.direccion);
-    return { direccion, aviso: '' };
+    direccion = await vnaElegirDireccion(input, fila.direccion);
   } catch (e) {
     vnaCerrarLista();
-    return { direccion: `(sin cargar) ${fila.direccion}`, aviso: `Dirección sin cargar: ${e.message}. Elegila a mano en "Dirección y altura".` };
+    direccion = `(sin cargar) ${fila.direccion}`;
+    aviso = `Dirección sin cargar: ${e.message}. Elegila a mano en "Dirección y altura".`;
   }
+
+  // Control final: el formulario puede desmarcar la casilla al subir fotos o elegir la dirección.
+  // Sin "SIN INCIDENCIAS" quedan visibles infractor y acciones, que esta carga no completa.
+  let marcada = vnaCasilla(casilla);
+  if (marcada && !marcada.checked) { marcada.click(); await vnaSleep(400); marcada = vnaCasilla(casilla); }
+  const casillaOk = !!(marcada && marcada.checked);
+  if (!casillaOk) aviso += `${aviso ? ' ' : ''}La casilla "${casilla}" no quedó marcada: marcala a mano.`;
+
+  const resumen = [
+    `Turno: ${vnaValorSelect(vnaCampoOpt('Turno') || document) || '—'}`,
+    `Operativo: ${vnaValorSelect(vnaCampoOpt('Operativo') || document) || '—'}` + (fila.zona ? ` / ${fila.zona}` : ''),
+    `Qué encontré: ${casilla} ${casillaOk ? '✓' : '✗ (sin marcar)'}`,
+    `Fotos: ${fila.fotos.length} enviadas`,
+  ].join('\n');
+  return { direccion, aviso, resumen };
 }
 
 // Solo guarda borrador si la casilla está marcada. Nunca pulsa "Enviar".

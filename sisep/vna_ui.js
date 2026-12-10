@@ -6,7 +6,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.0';
+const VNA_VERSION = '2.0.1';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
@@ -240,7 +240,7 @@ async function vnaUnaFila(fila) {
   }
 
   vnaMostrar(`${nombre}: cargando…`);
-  const { direccion, aviso } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
+  const { direccion, aviso, resumen } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
   if (aviso) vnaRegistrarError(fila, aviso);
 
   const enviar = vnaEl('vna-enviar').checked;
@@ -248,7 +248,7 @@ async function vnaUnaFila(fila) {
   const revisar = vnaEl('vna-revisar').checked || !enviar || !!aviso;
   if (revisar) {
     const paso = enviar ? 'enviar' : 'guardar la fila a mano';
-    const v = await vnaPausa(`${nombre}: completada. Dirección: ${direccion}\n` + (aviso ? `⚠ ${aviso}\n` : '') +
+    const v = await vnaPausa(`${nombre}: completada. Dirección: ${direccion}\n` + (resumen ? resumen + '\n' : '') + (aviso ? `⚠ ${aviso}\n` : '') +
       `Revisá y tocá CONTINUAR para ${paso}.`);
     if (v === 'frenar') return 'frenada';
     if (v === 'omitir') { VNA_ESTADO.hechas.add(fila.id); VNA_ESTADO.omitidas.add(fila.id); return 'omitida'; }
