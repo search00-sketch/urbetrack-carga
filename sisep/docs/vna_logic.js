@@ -208,6 +208,22 @@ const VNA_RE_COMENTARIO_SIN = /(?:[.,;]\s*|\s+)sin\s+(?:incidencias?|novedades?|
 const VNA_RE_COMENTARIO_FINAL = /(?:[.,;]\s*|\s+)(?:todo\s+(?:bien|ok|normal|tranquilo)|normal|tranquilo|ok|bien)\.?\s*$/i;
 // "Las heras 1800 esquina callao" → "Las heras 1800": SISEP solo lleva la calle y la altura.
 const VNA_RE_CRUCE = /(?:[.,;]\s*|\s+)(?:esquina|esq)\b\.?.*$/i;
+// Número de reclamo / expediente ("S01285661/26"): no es una dirección.
+const VNA_RE_RECLAMO = /\b[A-Z]{1,3}\d{6,}\s*\/\s*\d{2,4}\b/gi;
+
+// "Av Saenz 774 Estacion Saenz belgrano sur" → "Av Saenz 774": solo calle y altura.
+// Un número seguido de otro número ("Calle 10 3500") o de " de " ("25 de Mayo 500") es parte del nombre de la calle.
+function vnaSoloDireccion(d) {
+  const re = /\s(\d{1,6})(?=$|[\s,.;)])/g;
+  for (let m = re.exec(d); m; m = re.exec(d)) {
+    const fin = m.index + m[0].length;
+    const resto = d.slice(fin);
+    if (/^\s+de\s/i.test(resto) || /^\s+\d/.test(resto)) continue;
+    return { direccion: d.slice(0, fin).trim(), resto: resto.replace(/^[\s,.;:()\-–]+/, '').trim() };
+  }
+  return { direccion: d, resto: '' };
+}
+
 const vnaQuitarComentario = (s) => s.replace(VNA_RE_COMENTARIO_SIN, '').replace(VNA_RE_COMENTARIO_FINAL, '')
   .replace(VNA_RE_CRUCE, '').replace(/[.,;]+$/, '').trim();
 
@@ -290,8 +306,11 @@ function vnaCortarComentarioDireccion(s) {
 
 function vnaClasificar(texto, conFotos) {
   const datos = { tipo: '', clasif: '', direccion: '', observacion: '', acta: '', articulos: '', bultos: '' };
-  const limpio = texto.replace(VNA_RE_EDITADO, '').trim();
+  const limpioConReclamo = texto.replace(VNA_RE_EDITADO, '').trim();
+  const reclamos = limpioConReclamo.match(VNA_RE_RECLAMO) || [];
+  const limpio = limpioConReclamo.replace(VNA_RE_RECLAMO, ' ').replace(/[ \t]+/g, ' ').trim();
   const lineas = limpio.split('\n').map(vnaLimpiarLinea).filter(Boolean);
+  if (reclamos.length) datos.observacion = 'Reclamo ' + [...new Set(reclamos.map((r) => r.replace(/\s+/g, '')))].join(' ');
   if (lineas.length) {
     // El encabezado es la primera línea que empieza con la palabra (sin importar mayúsculas).
     const primera = lineas[0];
@@ -351,8 +370,12 @@ function vnaClasificar(texto, conFotos) {
   const p = datos.direccion.match(VNA_RE_PARENTESIS);
   if (p) {
     datos.direccion = p[1].trim();
-    datos.observacion = [p[2].trim(), p[3].trim()].filter(Boolean).join(' ');
+    datos.observacion = [datos.observacion, p[2].trim(), p[3].trim()].filter(Boolean).join(' ');
   }
+  // Solo calle y altura: lo que sigue ("Estacion Saenz belgrano sur") pasa a la observación.
+  const solo = vnaSoloDireccion(datos.direccion);
+  datos.direccion = solo.direccion;
+  if (solo.resto) datos.observacion = [datos.observacion, solo.resto].filter(Boolean).join(' · ');
   const a = limpio.match(VNA_RE_ACTA) || limpio.match(VNA_RE_ACTA_SUELTA);
   if (a) datos.acta = 'AS' + a[1];
   const ar = limpio.match(VNA_RE_ARTICULOS);
@@ -468,9 +491,10 @@ function vnaTurnoPorHora(dt, subnivel) {
   const dia = dt.getDay(); // 0 domingo … 6 sábado
   // De 00 a 07 todavía es la jornada que empezó el día anterior.
   const inicio = h < 7 ? (dia + 6) % 7 : dia;
-  const finde = (d) => d === 5 || d === 6 || d === 0; // viernes, sábado y domingo
-  if (h >= 19 || h < 7) return finde(inicio) ? 'Turno nocturno SADOFE' : 'Turno noche';
-  if (finde(dia)) return 'Turno diurno SADOFE';
+  // SADOFE: desde el viernes a las 19 hasta el lunes a las 7.
+  // De noche (19 a 07) cuenta la noche que empezó viernes, sábado o domingo; de día, solo sábado y domingo.
+  if (h >= 19 || h < 7) return (inicio === 5 || inicio === 6 || inicio === 0) ? 'Turno nocturno SADOFE' : 'Turno noche';
+  if (dia === 6 || dia === 0) return 'Turno diurno SADOFE';
   return h < 13 ? 'Turno mañana' : 'Turno tarde';
 }
 
