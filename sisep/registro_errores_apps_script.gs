@@ -39,3 +39,14 @@ function doPost(e) {
 function doGet() {
   return ContentService.createTextOutput('ok');
 }
+
+// Prueba desde el editor: elegí "probar" en el desplegable de funciones y tocá Ejecutar.
+// (No ejecutes doPost a mano: necesita un envío real y falla con "reading 'postData'".)
+// Agrega una fila de prueba y, la primera vez, pide la autorización de la planilla.
+function probar() {
+  const r = doPost({ postData: { contents: JSON.stringify({
+    version: 'prueba', id: '0', fechaReporte: '', turno: '', operativo: 'PRUEBA', zona: '', encontrado: '',
+    direccion: 'Prueba desde el editor', etapa: 'Prueba', error: 'Prueba de conexión desde el editor de Apps Script',
+  }) } });
+  Logger.log(r.getContent());
+}
