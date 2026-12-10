@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA v4 - carga desde Excel de la página (borrador)
 // @namespace    local.vna
-// @version      2.0.3
+// @version      2.0.4
 // @description  Carga en el formulario VENTA NO AUTORIZADA las filas del Excel exportado por el conversor WhatsApp → SISEP, con las fotos de la carpeta. El panel empieza oculto. Envía solo si se marca ENVIAR (carga real), con confirmación antes de empezar. Si no, revisa cada fila y la guardás a mano.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -1122,7 +1122,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.3';
+const VNA_VERSION = '2.0.4';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';
@@ -1209,7 +1209,8 @@ const vnaEsc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 const VNA_CSS = `
-#vna-panel{position:fixed;top:8px;left:8px;bottom:8px;width:min(340px,94vw);z-index:99999;overflow:auto;display:none;
+#vna-panel{position:fixed;top:8px;left:8px;width:min(340px,94vw);height:calc(100vh - 16px);min-width:260px;min-height:140px;max-width:98vw;max-height:calc(100vh - 16px);
+  resize:both;z-index:99999;overflow:auto;display:none;
   background:#f4f6f3;color:#1c231f;font:13px/1.35 'IBM Plex Sans',system-ui,sans-serif;border-radius:12px;padding:14px;
   box-shadow:0 8px 30px rgba(0,0,0,.35);box-sizing:border-box;border:1px solid #d3d8cd}
 @media (prefers-color-scheme: dark){#vna-panel{background:#151b16;color:#e7ede6;border-color:#374035}}
@@ -1231,7 +1232,7 @@ const VNA_CSS = `
 #vna-panel table{border-collapse:collapse;width:100%;font-size:11.5px}
 #vna-panel th{text-align:left;font-size:10px;text-transform:uppercase;color:#5c6b5e;padding:4px;border-bottom:1px solid #d3d8cd}
 #vna-panel td{padding:4px;border-bottom:1px solid #d3d8cd;vertical-align:top}
-#vna-panel .table-wrap{max-height:230px;overflow:auto;border:1px solid #d3d8cd;border-radius:8px}
+#vna-panel .table-wrap{max-height:max(230px,34vh);overflow:auto;border:1px solid #d3d8cd;border-radius:8px}
 #vna-panel .pill{display:inline-block;padding:1px 7px;border-radius:100px;font-size:10px;font-weight:600;border:1px solid transparent}
 #vna-panel .pill.ok{background:#e0f3e2;color:#1e6b34;border-color:#b7ddb9}
 #vna-panel .pill.warn{background:#fdf1d6;color:#8a5a09;border-color:#f0d693}
@@ -1239,7 +1240,7 @@ const VNA_CSS = `
 #vna-panel pre.estado{margin:0;white-space:pre-wrap;font:12px/1.4 'IBM Plex Mono',monospace;color:#5c6b5e;max-height:140px;overflow:auto}
 #vna-panel .pausa{display:none;gap:6px;align-items:center;flex-wrap:wrap;padding:6px;border:1px dashed #0f6e5c;border-radius:8px;background:#e2f1ec}
 #vna-panel .cabecera{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px}
-#vna-panel.mini{bottom:auto;width:min(260px,94vw);padding:8px}
+#vna-panel.mini{height:auto!important;width:min(260px,94vw)!important;min-height:0;padding:8px;resize:none}
 #vna-panel.mini > :not(.cabecera){display:none}
 #vna-panel.mini .cabecera{margin-bottom:0}
 #vna-panel .cabecera a{font-size:11.5px;font-weight:600;color:#0f6e5c}
@@ -1518,6 +1519,36 @@ function vnaCrearPanel() {
   };
   vnaEl('vna-comprimir').addEventListener('click', () => aplicarMini(!vnaEl('vna-panel').classList.contains('mini')));
   try { if (localStorage.getItem('vna_mini_v1') === '1') aplicarMini(true); } catch (e) { /* sin almacenamiento */ }
+
+  // Tamaño: se cambia arrastrando la esquina inferior derecha del panel. Se recuerda entre cargas;
+  // doble clic en el título lo devuelve al tamaño original.
+  const LS_TAM = 'vna_tam_v1';
+  const aplicarTam = (w, h) => {
+    const ancho = Math.min(Math.max(w, 260), window.innerWidth - 16);
+    const alto = Math.min(Math.max(h, 140), window.innerHeight - 16);
+    p.style.width = ancho + 'px';
+    p.style.height = alto + 'px';
+  };
+  try {
+    const t = JSON.parse(localStorage.getItem(LS_TAM) || 'null');
+    if (t && t.w && t.h) aplicarTam(t.w, t.h);
+  } catch (e) { /* sin almacenamiento */ }
+  let temporizador = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (p.classList.contains('mini') || !p.offsetWidth) return; // minimizado u oculto: no es un tamaño elegido
+      clearTimeout(temporizador);
+      temporizador = setTimeout(() => {
+        try { localStorage.setItem(LS_TAM, JSON.stringify({ w: Math.round(p.offsetWidth), h: Math.round(p.offsetHeight) })); } catch (e) { /* sin almacenamiento */ }
+      }, 300);
+    }).observe(p);
+  }
+  p.querySelector('.eyebrow').title = 'Doble clic: tamaño original. Arrastrá la esquina inferior derecha para agrandar o achicar.';
+  p.querySelector('.eyebrow').addEventListener('dblclick', () => {
+    p.style.width = '';
+    p.style.height = '';
+    try { localStorage.removeItem(LS_TAM); } catch (e) { /* sin almacenamiento */ }
+  });
 
   vnaEl('vna-json').addEventListener('change', async (ev) => {
     const archivo = ev.target.files[0];
