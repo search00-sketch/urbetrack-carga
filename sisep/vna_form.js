@@ -175,7 +175,7 @@ async function vnaElegirDireccion(input, textoOriginal) {
       vnaSetValue(input, probado);
       const coincide = (o) => vnaCoincideCalle(o.textContent, calle, tolerante) &&
         (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
-      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null);
+      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null, 7000);
       if (sugerencia) break;
     }
     if (sugerencia) break;

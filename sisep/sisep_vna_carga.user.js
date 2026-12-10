@@ -658,16 +658,25 @@ function vnaFilasDesdeJson(obj) {
 // Solo datos del reporte, nunca el texto del chat ni el nombre de quien lo envió (el repo es público).
 function vnaPayloadError(fila, mensaje, version) {
   const f = fila || {};
+  const msg = String(mensaje || '');
+  // Etapa: dónde falló, para filtrar la planilla.
+  const etapa = /prueba de conexi/i.test(msg) ? 'Prueba'
+    : /direcci[oó]n|sugerencia|calle/i.test(msg) ? 'Dirección'
+    : /foto|galer/i.test(msg) ? 'Fotos'
+    : /corrida se detuvo|no se abri[oó] el formulario/i.test(msg) ? 'Corrida'
+    : 'Formulario';
   return {
     version: version || '',
     registrado: new Date().toISOString(),
     id: f.id != null ? String(f.id) : '',
     fechaReporte: Object.prototype.toString.call(f.fecha) === '[object Date]' ? vnaFechaISO(f.fecha) + ' ' + vnaHoraHHMM(f.fecha) : '',
+    turno: f.turno || '',
     operativo: f.operativo || '',
-    tipo: f.tipo || '',
+    zona: f.zona || '',
+    encontrado: f.subclasif || '',
     direccion: f.direccion || '',
-    acta: f.acta || '',
-    error: String(mensaje || '').slice(0, 300),
+    etapa,
+    error: msg.slice(0, 300),
   };
 }
 
@@ -965,7 +974,7 @@ async function vnaElegirDireccion(input, textoOriginal) {
       vnaSetValue(input, probado);
       const coincide = (o) => vnaCoincideCalle(o.textContent, calle, tolerante) &&
         (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
-      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null);
+      sugerencia = await vnaEsperar(() => vnaOpciones().find(coincide) || null, 7000);
       if (sugerencia) break;
     }
     if (sugerencia) break;
@@ -1067,14 +1076,16 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '1.8.23';
+const VNA_VERSION = '2.0.0';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
-// Vacío = no registra. Pegá acá la URL de la implementación y recompilá.
-const VNA_URL_REGISTRO = 'https://script.google.com/macros/s/AKfycbxessyyZf6xo5nAgSOYJIJFYehI38sQ5chIrdTveBfA7qEm8K_-L1YoDzlphOT4BkyV/exec';
+// La URL se pega una vez desde el panel ("Registro de errores") y queda en este navegador. Vacía = no registra.
+const VNA_LS_REGISTRO = 'vna_url_registro_v2';
+const vnaUrlRegistro = () => { try { return localStorage.getItem(VNA_LS_REGISTRO) || ''; } catch (e) { return ''; } };
 
 // Envía el error al registro. No bloquea la carga: si falla la red, el error igual queda en el panel.
 function vnaRegistrarError(fila, mensaje) {
-  if (!VNA_URL_REGISTRO) return;
+  const url = vnaUrlRegistro();
+  if (!url) return;
   // El mismo error de la misma fila no se registra dos veces desde este navegador.
   const clave = [fila && fila.fecha ? String(fila.fecha) : '', fila && fila.direccion || '', mensaje].join('|');
   let vistos = [];
@@ -1083,7 +1094,7 @@ function vnaRegistrarError(fila, mensaje) {
   vistos = [...vistos.slice(-299), clave];
   try { localStorage.setItem('vna_errores_enviados_v1', JSON.stringify(vistos)); } catch (e) { /* sin almacenamiento */ }
   try {
-    fetch(VNA_URL_REGISTRO, { method: 'POST', mode: 'no-cors', body: JSON.stringify(vnaPayloadError(fila, mensaje, VNA_VERSION)) })
+    fetch(url, { method: 'POST', mode: 'no-cors', body: JSON.stringify(vnaPayloadError(fila, mensaje, VNA_VERSION)) })
       .catch(() => {});
   } catch (e) { /* sin registro */ }
 }
@@ -1293,6 +1304,7 @@ async function vnaUnaFila(fila) {
 
   vnaMostrar(`${nombre}: cargando…`);
   const { direccion, aviso } = await vnaCargarFila(fila, VNA_ESTADO.fotos);
+  if (aviso) vnaRegistrarError(fila, aviso);
 
   const enviar = vnaEl('vna-enviar').checked;
   // Sin envío, la revisión es obligatoria: la persona guarda la fila a mano antes de seguir.
@@ -1428,7 +1440,8 @@ function vnaCrearPanel() {
         '<button id="vna-todas" class="primary" disabled>Cargar todas</button>' +
         '<button id="vna-saltar" disabled>Saltar fila</button>' +
         '<button id="vna-frenar" class="danger" disabled>Frenar</button></div>' +
-      '<div><button id="vna-olvidar" class="danger">Olvidar cargadas (cargar todo de nuevo)</button></div>' +
+      '<div><button id="vna-olvidar" class="danger">Olvidar cargadas (cargar todo de nuevo)</button> ' +
+      '<button id="vna-registro">📄 Registro de errores</button></div>' +
       '<div id="vna-pausa" class="pausa"><button id="vna-continuar" class="primary">Continuar</button>' +
         '<button id="vna-hecha" class="primary" style="display:none">Lo completé a mano: seguir</button>' +
         '<button id="vna-reintentar" class="primary" style="display:none">Reintentar fila</button>' +
@@ -1520,6 +1533,16 @@ function vnaCrearPanel() {
     VNA_ESTADO.errores = new Map();
     vnaMostrar('Se olvidaron las cargadas. "Cargar todas" vuelve a cargar todo.');
     vnaRenderTabla();
+  });
+  vnaEl('vna-registro').addEventListener('click', () => {
+    const actual = vnaUrlRegistro();
+    const v = prompt('URL de la aplicación web de Apps Script (planilla de errores).\nDejala vacía para no registrar.', actual);
+    if (v === null) return;
+    try { localStorage.setItem(VNA_LS_REGISTRO, v.trim()); } catch (e) { /* sin almacenamiento */ }
+    if (v.trim()) {
+      vnaRegistrarError({ id: 0, operativo: 'PRUEBA', direccion: 'Prueba de conexión' }, 'Prueba de conexión: si ves esta fila en la planilla, el registro funciona.');
+      vnaMostrar('Registro configurado. Se envió una fila de prueba a la planilla.');
+    } else vnaMostrar('Registro de errores desactivado.');
   });
   vnaEl('vna-continuar').addEventListener('click', () => vnaResolverPausa('continuar'));
   vnaEl('vna-reintentar').addEventListener('click', () => vnaResolverPausa('reintentar'));

@@ -644,16 +644,25 @@ function vnaFilasDesdeJson(obj) {
 // Solo datos del reporte, nunca el texto del chat ni el nombre de quien lo envió (el repo es público).
 function vnaPayloadError(fila, mensaje, version) {
   const f = fila || {};
+  const msg = String(mensaje || '');
+  // Etapa: dónde falló, para filtrar la planilla.
+  const etapa = /prueba de conexi/i.test(msg) ? 'Prueba'
+    : /direcci[oó]n|sugerencia|calle/i.test(msg) ? 'Dirección'
+    : /foto|galer/i.test(msg) ? 'Fotos'
+    : /corrida se detuvo|no se abri[oó] el formulario/i.test(msg) ? 'Corrida'
+    : 'Formulario';
   return {
     version: version || '',
     registrado: new Date().toISOString(),
     id: f.id != null ? String(f.id) : '',
     fechaReporte: Object.prototype.toString.call(f.fecha) === '[object Date]' ? vnaFechaISO(f.fecha) + ' ' + vnaHoraHHMM(f.fecha) : '',
+    turno: f.turno || '',
     operativo: f.operativo || '',
-    tipo: f.tipo || '',
+    zona: f.zona || '',
+    encontrado: f.subclasif || '',
     direccion: f.direccion || '',
-    acta: f.acta || '',
-    error: String(mensaje || '').slice(0, 300),
+    etapa,
+    error: msg.slice(0, 300),
   };
 }
 
