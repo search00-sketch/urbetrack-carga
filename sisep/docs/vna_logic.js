@@ -34,11 +34,13 @@ const VNA_TIPOS = ['Secuestro', 'No secuestro', 'Acta de intimación'];
 const VNA_TURNOS = ['Turno mañana', 'Turno tarde', 'Turno noche', 'Turno diurno SADOFE', 'Turno nocturno SADOFE', 'Patrulla 4 AM'];
 const VNA_MAX_FOTOS = 30;
 
-// Clasificación de servicio con subclasificación (ítem 16.12). Solo se usa Relevamiento desde el chat.
-// FOOD TRUCK (conexión) y DERIVADO (GOIEP, Ordenamiento, Tránsito) tienen un tercer nivel que el script no completa.
+// Opciones de "¿Qué encontré?" del formulario de SISEP, en el orden de la pantalla.
+const VNA_ENCONTRADO_LISTA = ['SIN INCIDENCIAS', 'MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO',
+  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK'];
+// Clasificación de servicio con subclasificación. Solo se usa Relevamiento desde el chat.
+// FOOD TRUCK (conexión) tiene un tercer nivel que el script no completa.
 const VNA_SUBCLASIFICACION = {
-  'Relevamiento': ['MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO', 'VENDEDOR AMBULANTE',
-    'FOOD TRUCK', 'ARTESANO', 'SIN INCIDENCIAS', 'DERIVADO'],
+  'Relevamiento': VNA_ENCONTRADO_LISTA,
   // Evento y Partido (No secuestro): el desplegable de SISEP se llama "Evento" o "Partido de fútbol".
   'Evento': ['Disuasión', 'Relevamiento sin incidencia'],
 };
@@ -53,8 +55,11 @@ const VNA_REGLAS_SUB = [
   [/(sin|libre de) incidencias?/i, 'SIN INCIDENCIAS'],
   [/parrilla/i, 'PARRILLA'],
   [/mantero/i, 'MANTERO'],
+  [/comida\s+artesanal/i, 'COMIDA ARTESANAL'],
+  [/cartoner/i, 'CARRO CARTONERO'],
   [/vendedor(es)? ambulante|vendedor(es)?\b/i, 'VENDEDOR AMBULANTE'],
   [/food ?truck/i, 'FOOD TRUCK'],
+  [/\bcomercios?\b/i, 'COMERCIO'],
   [/artesan/i, 'ARTESANO'],
   [/puesto con permiso/i, 'PUESTO CON PERMISO'],
   [/puesto/i, 'PUESTO SIN PERMISO'],
@@ -107,7 +112,7 @@ const VNA_ENCONTRADO = {
   'PUESTO CON PERMISO': 'Puesto con permiso', 'VENDEDOR AMBULANTE': 'Vendedor ambulante', 'ARTESANO': 'Artesano',
   'COMERCIO': 'Comercio', 'COMIDA ARTESANAL': 'Comida artesanal', 'CARRO CARTONERO': 'Carro cartonero',
 };
-const VNA_SUBCLASIFICACION_TERCER_NIVEL = ['FOOD TRUCK', 'DERIVADO'];
+const VNA_SUBCLASIFICACION_TERCER_NIVEL = ['FOOD TRUCK'];
 const VNA_RE_SIN_INCIDENCIAS = /(sin|libre de) incidencias?/i;
 const VNA_RE_EXPLICATIVO = /secuest|dep[oó]sito|descarg/i;
 // "Dirección (observación) texto extra" → [dirección, observación, texto extra]
