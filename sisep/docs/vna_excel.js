@@ -16,23 +16,32 @@ function vnaColumnaLetra(n) {
 function vnaExcelWorkbook(ExcelJS, filas, revisar) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Reportes');
-  const listas = wb.addWorksheet('Listas', { state: 'hidden' });
+  const listas = wb.addWorksheet('Listas'); // visible: muestra las opciones que ofrece SISEP
+
+  // Zonas que ofrece SISEP según el operativo (y el subnivel, en Venta ilegal) de las filas a cargar.
+  const combos = new Set(filas.filter((f) => f.incluir && f.operativo)
+    .map((f) => f.operativo + '|' + (VNA_MAPA[f.operativo] && VNA_MAPA[f.operativo][''] ? '' : (f.subnivel || ''))));
+  const zonasDelPerfil = [...new Set([...combos].flatMap((k) => {
+    const [op, sub] = k.split('|');
+    return (VNA_MAPA[op] && VNA_MAPA[op][sub]) || [];
+  }))];
 
   const LISTAS = {
     Incluir: ['SI', 'NO'],
     Operativo: VNA_MAPA ? Object.keys(VNA_MAPA) : [],
     Subnivel: VNA_SUBNIVELES.concat(['']).filter((x, i, a) => a.indexOf(x) === i),
     Turno: [''].concat(VNA_TURNOS),
-    Zona: VNA_ZONAS,
+    Zona: combos.size ? zonasDelPerfil : VNA_ZONAS,
     Tipo: VNA_TIPOS,
     Clasificacion: VNA_CLASIFICACIONES,
-    Subclasificacion: [...new Set(Object.values(VNA_SUBCLASIFICACION).flat())],
+    Subclasificacion: VNA_ENCONTRADO_LISTA, // las casillas de "¿Qué encontré?"
   };
   const refs = {};
   Object.keys(LISTAS).forEach((clave, i) => {
     const col = i + 1;
     listas.getCell(1, col).value = clave;
     LISTAS[clave].forEach((v, k) => { listas.getCell(k + 2, col).value = v; });
+    if (!LISTAS[clave].length) return;
     const L = vnaColumnaLetra(col);
     refs[clave] = `Listas!$${L}$2:$${L}$${LISTAS[clave].length + 1}`;
   });
@@ -43,6 +52,8 @@ function vnaExcelWorkbook(ExcelJS, filas, revisar) {
   const letra = (nombre) => vnaColumnaLetra(cab.indexOf(nombre) + 1);
   ws.addRow(cab);
   ws.getRow(1).font = { bold: true };
+  listas.getRow(1).font = { bold: true };
+  listas.columns.forEach((c) => { c.width = 26; });
   ws.views = [{ state: 'frozen', ySplit: 1 }];
 
   filas.forEach((f) => {
@@ -80,6 +91,7 @@ function vnaExcelWorkbook(ExcelJS, filas, revisar) {
     Tipo: 'Tipo de procedimiento', Clasificacion: 'Clasificación de servicio', Subclasificacion: 'Subclasificación' };
   const ultima = filas.length + 1;
   Object.keys(columnas).forEach((clave) => {
+    if (!refs[clave]) return;
     const L = letra(columnas[clave]);
     const val = {
       type: 'list',

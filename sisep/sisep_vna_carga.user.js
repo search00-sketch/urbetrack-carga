@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISEP VNA v4 - carga desde Excel de la página (borrador)
 // @namespace    local.vna
-// @version      2.0.5
+// @version      2.0.6
 // @description  Carga en el formulario VENTA NO AUTORIZADA las filas del Excel exportado por el conversor WhatsApp → SISEP, con las fotos de la carpeta. El panel empieza oculto. Envía solo si se marca ENVIAR (carga real), con confirmación antes de empezar. Si no, revisa cada fila y la guardás a mano.
 // @match        https://sisep.seguridadciudad.gob.ar/v3.0/apps/formularios/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
@@ -48,11 +48,13 @@ const VNA_TIPOS = ['Secuestro', 'No secuestro', 'Acta de intimación'];
 const VNA_TURNOS = ['Turno mañana', 'Turno tarde', 'Turno noche', 'Turno diurno SADOFE', 'Turno nocturno SADOFE', 'Patrulla 4 AM'];
 const VNA_MAX_FOTOS = 30;
 
-// Clasificación de servicio con subclasificación (ítem 16.12). Solo se usa Relevamiento desde el chat.
-// FOOD TRUCK (conexión) y DERIVADO (GOIEP, Ordenamiento, Tránsito) tienen un tercer nivel que el script no completa.
+// Opciones de "¿Qué encontré?" del formulario de SISEP, en el orden de la pantalla.
+const VNA_ENCONTRADO_LISTA = ['SIN INCIDENCIAS', 'MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO',
+  'VENDEDOR AMBULANTE', 'ARTESANO', 'COMERCIO', 'COMIDA ARTESANAL', 'CARRO CARTONERO', 'FOOD TRUCK'];
+// Clasificación de servicio con subclasificación. Solo se usa Relevamiento desde el chat.
+// FOOD TRUCK (conexión) tiene un tercer nivel que el script no completa.
 const VNA_SUBCLASIFICACION = {
-  'Relevamiento': ['MANTERO', 'PARRILLA', 'PUESTO SIN PERMISO', 'PUESTO CON PERMISO', 'VENDEDOR AMBULANTE',
-    'FOOD TRUCK', 'ARTESANO', 'SIN INCIDENCIAS', 'DERIVADO'],
+  'Relevamiento': VNA_ENCONTRADO_LISTA,
   // Evento y Partido (No secuestro): el desplegable de SISEP se llama "Evento" o "Partido de fútbol".
   'Evento': ['Disuasión', 'Relevamiento sin incidencia'],
 };
@@ -67,8 +69,11 @@ const VNA_REGLAS_SUB = [
   [/(sin|libre de) incidencias?/i, 'SIN INCIDENCIAS'],
   [/parrilla/i, 'PARRILLA'],
   [/mantero/i, 'MANTERO'],
+  [/comida\s+artesanal/i, 'COMIDA ARTESANAL'],
+  [/cartoner/i, 'CARRO CARTONERO'],
   [/vendedor(es)? ambulante|vendedor(es)?\b/i, 'VENDEDOR AMBULANTE'],
   [/food ?truck/i, 'FOOD TRUCK'],
+  [/\bcomercios?\b/i, 'COMERCIO'],
   [/artesan/i, 'ARTESANO'],
   [/puesto con permiso/i, 'PUESTO CON PERMISO'],
   [/puesto/i, 'PUESTO SIN PERMISO'],
@@ -121,7 +126,7 @@ const VNA_ENCONTRADO = {
   'PUESTO CON PERMISO': 'Puesto con permiso', 'VENDEDOR AMBULANTE': 'Vendedor ambulante', 'ARTESANO': 'Artesano',
   'COMERCIO': 'Comercio', 'COMIDA ARTESANAL': 'Comida artesanal', 'CARRO CARTONERO': 'Carro cartonero',
 };
-const VNA_SUBCLASIFICACION_TERCER_NIVEL = ['FOOD TRUCK', 'DERIVADO'];
+const VNA_SUBCLASIFICACION_TERCER_NIVEL = ['FOOD TRUCK'];
 const VNA_RE_SIN_INCIDENCIAS = /(sin|libre de) incidencias?/i;
 const VNA_RE_EXPLICATIVO = /secuest|dep[oó]sito|descarg/i;
 // "Dirección (observación) texto extra" → [dirección, observación, texto extra]
@@ -963,7 +968,8 @@ function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
   if (!claves.length) return false;
   const palabras = vnaClaves(sugerencia);
   const igual = (t, w) => w === t || (t.length === 1 && w.startsWith(t)) || (w.length === 1 && t.startsWith(w)) ||
-    (tolerante && t.length >= 5 && w.length >= 5 && vnaDistanciaEdicion(t, w) <= 1);
+    (tolerante && t.length >= 5 && w.length >= 5 && (vnaDistanciaEdicion(t, w) <= 1 ||
+      ((w.startsWith(t) || t.startsWith(w)) && Math.abs(t.length - w.length) <= 3)));
   return claves.every((t) => palabras.some((w) => igual(t, w)));
 }
 
@@ -991,15 +997,39 @@ function vnaInputDireccion() {
     (vnaCampoOpt('Dirección y altura') || document).querySelector('ng-select input');
 }
 
-// Espera a que aparezcan sugerencias (hasta 6 s) y deja un instante para que la lista termine de actualizarse.
-async function vnaEsperarSugerencias() {
-  const hay = await vnaEsperar(() => vnaOpciones().length > 0, 6000);
-  if (hay) await vnaSleep(600);
-  return !!hay;
+// Estado de la lista del buscador: 'hay' (sugerencias), 'cargando' ("Buscando…"), 'vacio' ("Sin resultados") o 'nada'.
+function vnaEstadoLista() {
+  if (vnaOpciones().length) return 'hay';
+  const avisos = Array.from(document.querySelectorAll('.ng-dropdown-panel .ng-option, ng-dropdown-panel .ng-option'))
+    .filter((o) => o.offsetParent !== null).map((o) => o.textContent);
+  if (avisos.some((t) => /buscando/i.test(t))) return 'cargando';
+  if (avisos.some((t) => /sin resultados/i.test(t))) return 'vacio';
+  return 'nada';
+}
+
+// Espera la respuesta del buscador: mientras dice "Buscando…" sigue esperando (hasta maxMs); "Sin resultados" sostenido
+// 3 s es una respuesta vacía; sin ningún indicio durante 9 s, se da por no respondido. Devuelve el estado final.
+async function vnaEsperarSugerencias(maxMs = 20000) {
+  const t0 = Date.now();
+  let vacioDesde = 0;
+  let vioCargando = false;
+  while (Date.now() - t0 < maxMs) {
+    const e = vnaEstadoLista();
+    if (e === 'hay') { await vnaSleep(600); return 'hay'; }
+    if (e === 'cargando') vioCargando = true;
+    if (e === 'vacio') {
+      vacioDesde = vacioDesde || Date.now();
+      if (Date.now() - vacioDesde > 3000) return 'vacio';
+    } else vacioDesde = 0;
+    if (e === 'nada' && !vioCargando && Date.now() - t0 > 9000) return 'nada';
+    await vnaSleep(150);
+  }
+  return 'agotado';
 }
 
 // Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
-// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; y al final tolerando un error de una letra.
+// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; tolerando un error de una letra o un plural;
+// y al final solo con la primera palabra de la calle y la altura ("Concepcion 4100"), por si hay un error de tipeo más adelante.
 async function vnaElegirDireccion(input, textoOriginal) {
   const { calle: calleCon, alturas } = vnaAlturasCandidatas(vnaSinTildes(vnaNormalizarInicioCalle(textoOriginal.trim())));
   if (!vnaClaves(calleCon).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
@@ -1014,36 +1044,51 @@ async function vnaElegirDireccion(input, textoOriginal) {
     (tolerante && vnaPegadas(variante).length >= 6 && vnaPalabras(o.textContent).join('').includes(vnaPegadas(variante)))
   ) && (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
 
+  const limite = Date.now() + 60000; // tope por dirección
   let probado = calleCon;
+  let estado = '';
   let tolerable = null; // primer intento donde solo hubo coincidencia tolerante
-  let sugerencia = null;
-  const intentar = async (variante, altura, tolerante) => {
-    probado = altura != null ? `${variante} ${altura}` : variante;
+  let intentos = 0;
+  const escribir = async (texto) => {
+    probado = texto;
+    intentos++;
     input.focus();
-    vnaSetValue(input, probado);
-    await vnaEsperarSugerencias();
+    vnaSetValue(input, texto);
+    estado = await vnaEsperarSugerencias(intentos === 1 ? 20000 : 12000);
+  };
+  const intentar = async (variante, altura) => {
+    await escribir(altura != null ? `${variante} ${altura}` : variante);
     const o = vnaOpciones().find((x) => coincide(x, altura, false, variante));
     if (o) return o;
     if (!tolerable && vnaOpciones().some((x) => coincide(x, altura, true, variante))) tolerable = { variante, altura };
     return null;
   };
+  let sugerencia = null;
   for (const variante of variantes) {
     for (const altura of listaAlturas) {
-      sugerencia = await intentar(variante, altura, false);
+      if (Date.now() > limite) break;
+      sugerencia = await intentar(variante, altura);
       if (sugerencia) break;
     }
     if (sugerencia) break;
   }
   if (!sugerencia && tolerable) {
-    probado = tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante;
-    input.focus();
-    vnaSetValue(input, probado);
-    await vnaEsperarSugerencias();
+    await escribir(tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante);
     sugerencia = vnaOpciones().find((x) => coincide(x, tolerable.altura, true, tolerable.variante)) || null;
+  }
+  // Respaldo: solo la primera palabra de la calle + altura; vale si la sugerencia coincide tolerando errores.
+  const palabras = calleCon.split(/\s+/).filter((w) => vnaClaves(w).length);
+  if (!sugerencia && alturas.length && palabras.length >= 2 && Date.now() < limite) {
+    for (const altura of listaAlturas) {
+      await escribir(`${palabras[0]} ${altura}`);
+      sugerencia = vnaOpciones().find((x) => coincide(x, altura, true, calleCon)) || null;
+      if (sugerencia || Date.now() > limite) break;
+    }
   }
   if (!sugerencia) {
     const vistas = vnaOpciones().slice(0, 5).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';
-    throw new Error(`Ninguna sugerencia de dirección coincide con "${probado}". Sugerencias: ${vistas}`);
+    const respuesta = { vacio: 'SISEP respondió "Sin resultados"', nada: 'sin respuesta del buscador', agotado: 'el buscador no terminó de responder', hay: 'con sugerencias' }[estado] || '';
+    throw new Error(`Ninguna sugerencia de dirección coincide con "${probado}". Sugerencias: ${vistas}. [${intentos} intentos; ${respuesta}]`);
   }
   const elegido = sugerencia.textContent.trim();
   vnaPulsar(sugerencia);
@@ -1184,7 +1229,7 @@ const VNA_URL_CONVERSOR = 'https://search00-sketch.github.io/urbetrack-carga/sis
 // Filas ya cargadas en este navegador: no se vuelven a cargar hasta tocar "Olvidar cargadas".
 const VNA_LS_CARGADAS = 'vna_cargadas_v1';
 
-const VNA_VERSION = '2.0.5';
+const VNA_VERSION = '2.0.6';
 // Apps Script que escribe cada error en una hoja de Drive (ver registro_errores_apps_script.gs).
 // Por defecto usa la planilla compartida; desde el panel ("Registro de errores") se puede cambiar o desactivar.
 const VNA_LS_REGISTRO = 'vna_url_registro_v2';

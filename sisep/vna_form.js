@@ -140,7 +140,8 @@ function vnaCoincideCalle(sugerencia, calle, tolerante = false) {
   if (!claves.length) return false;
   const palabras = vnaClaves(sugerencia);
   const igual = (t, w) => w === t || (t.length === 1 && w.startsWith(t)) || (w.length === 1 && t.startsWith(w)) ||
-    (tolerante && t.length >= 5 && w.length >= 5 && vnaDistanciaEdicion(t, w) <= 1);
+    (tolerante && t.length >= 5 && w.length >= 5 && (vnaDistanciaEdicion(t, w) <= 1 ||
+      ((w.startsWith(t) || t.startsWith(w)) && Math.abs(t.length - w.length) <= 3)));
   return claves.every((t) => palabras.some((w) => igual(t, w)));
 }
 
@@ -168,15 +169,39 @@ function vnaInputDireccion() {
     (vnaCampoOpt('Dirección y altura') || document).querySelector('ng-select input');
 }
 
-// Espera a que aparezcan sugerencias (hasta 6 s) y deja un instante para que la lista termine de actualizarse.
-async function vnaEsperarSugerencias() {
-  const hay = await vnaEsperar(() => vnaOpciones().length > 0, 6000);
-  if (hay) await vnaSleep(600);
-  return !!hay;
+// Estado de la lista del buscador: 'hay' (sugerencias), 'cargando' ("Buscando…"), 'vacio' ("Sin resultados") o 'nada'.
+function vnaEstadoLista() {
+  if (vnaOpciones().length) return 'hay';
+  const avisos = Array.from(document.querySelectorAll('.ng-dropdown-panel .ng-option, ng-dropdown-panel .ng-option'))
+    .filter((o) => o.offsetParent !== null).map((o) => o.textContent);
+  if (avisos.some((t) => /buscando/i.test(t))) return 'cargando';
+  if (avisos.some((t) => /sin resultados/i.test(t))) return 'vacio';
+  return 'nada';
+}
+
+// Espera la respuesta del buscador: mientras dice "Buscando…" sigue esperando (hasta maxMs); "Sin resultados" sostenido
+// 3 s es una respuesta vacía; sin ningún indicio durante 9 s, se da por no respondido. Devuelve el estado final.
+async function vnaEsperarSugerencias(maxMs = 20000) {
+  const t0 = Date.now();
+  let vacioDesde = 0;
+  let vioCargando = false;
+  while (Date.now() - t0 < maxMs) {
+    const e = vnaEstadoLista();
+    if (e === 'hay') { await vnaSleep(600); return 'hay'; }
+    if (e === 'cargando') vioCargando = true;
+    if (e === 'vacio') {
+      vacioDesde = vacioDesde || Date.now();
+      if (Date.now() - vacioDesde > 3000) return 'vacio';
+    } else vacioDesde = 0;
+    if (e === 'nada' && !vioCargando && Date.now() - t0 > 9000) return 'nada';
+    await vnaSleep(150);
+  }
+  return 'agotado';
 }
 
 // Escribe la dirección y elige la sugerencia que tiene el nombre de la calle y la altura. Lanza si no la encuentra.
-// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; y al final tolerando un error de una letra.
+// Prueba: con y sin "Av"; la altura tal cual y (si termina en 00) la anterior; tolerando un error de una letra o un plural;
+// y al final solo con la primera palabra de la calle y la altura ("Concepcion 4100"), por si hay un error de tipeo más adelante.
 async function vnaElegirDireccion(input, textoOriginal) {
   const { calle: calleCon, alturas } = vnaAlturasCandidatas(vnaSinTildes(vnaNormalizarInicioCalle(textoOriginal.trim())));
   if (!vnaClaves(calleCon).length) throw new Error(`No se reconoce la calle en "${textoOriginal}"`);
@@ -191,36 +216,51 @@ async function vnaElegirDireccion(input, textoOriginal) {
     (tolerante && vnaPegadas(variante).length >= 6 && vnaPalabras(o.textContent).join('').includes(vnaPegadas(variante)))
   ) && (altura == null || new RegExp('(^|[^0-9])' + altura + '([^0-9]|$)').test(o.textContent));
 
+  const limite = Date.now() + 60000; // tope por dirección
   let probado = calleCon;
+  let estado = '';
   let tolerable = null; // primer intento donde solo hubo coincidencia tolerante
-  let sugerencia = null;
-  const intentar = async (variante, altura, tolerante) => {
-    probado = altura != null ? `${variante} ${altura}` : variante;
+  let intentos = 0;
+  const escribir = async (texto) => {
+    probado = texto;
+    intentos++;
     input.focus();
-    vnaSetValue(input, probado);
-    await vnaEsperarSugerencias();
+    vnaSetValue(input, texto);
+    estado = await vnaEsperarSugerencias(intentos === 1 ? 20000 : 12000);
+  };
+  const intentar = async (variante, altura) => {
+    await escribir(altura != null ? `${variante} ${altura}` : variante);
     const o = vnaOpciones().find((x) => coincide(x, altura, false, variante));
     if (o) return o;
     if (!tolerable && vnaOpciones().some((x) => coincide(x, altura, true, variante))) tolerable = { variante, altura };
     return null;
   };
+  let sugerencia = null;
   for (const variante of variantes) {
     for (const altura of listaAlturas) {
-      sugerencia = await intentar(variante, altura, false);
+      if (Date.now() > limite) break;
+      sugerencia = await intentar(variante, altura);
       if (sugerencia) break;
     }
     if (sugerencia) break;
   }
   if (!sugerencia && tolerable) {
-    probado = tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante;
-    input.focus();
-    vnaSetValue(input, probado);
-    await vnaEsperarSugerencias();
+    await escribir(tolerable.altura != null ? `${tolerable.variante} ${tolerable.altura}` : tolerable.variante);
     sugerencia = vnaOpciones().find((x) => coincide(x, tolerable.altura, true, tolerable.variante)) || null;
+  }
+  // Respaldo: solo la primera palabra de la calle + altura; vale si la sugerencia coincide tolerando errores.
+  const palabras = calleCon.split(/\s+/).filter((w) => vnaClaves(w).length);
+  if (!sugerencia && alturas.length && palabras.length >= 2 && Date.now() < limite) {
+    for (const altura of listaAlturas) {
+      await escribir(`${palabras[0]} ${altura}`);
+      sugerencia = vnaOpciones().find((x) => coincide(x, altura, true, calleCon)) || null;
+      if (sugerencia || Date.now() > limite) break;
+    }
   }
   if (!sugerencia) {
     const vistas = vnaOpciones().slice(0, 5).map((o) => o.textContent.trim()).join(' | ') || 'ninguna';
-    throw new Error(`Ninguna sugerencia de dirección coincide con "${probado}". Sugerencias: ${vistas}`);
+    const respuesta = { vacio: 'SISEP respondió "Sin resultados"', nada: 'sin respuesta del buscador', agotado: 'el buscador no terminó de responder', hay: 'con sugerencias' }[estado] || '';
+    throw new Error(`Ninguna sugerencia de dirección coincide con "${probado}". Sugerencias: ${vistas}. [${intentos} intentos; ${respuesta}]`);
   }
   const elegido = sugerencia.textContent.trim();
   vnaPulsar(sugerencia);
